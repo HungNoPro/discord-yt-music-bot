@@ -2,14 +2,19 @@
 
 Bot phát nhạc Discord nhẹ, chạy độc lập bằng 1 file `.exe` trên Windows. Hỗ trợ **YouTube**, **YouTube Music**, **SoundCloud**, **Spotify**, **Lyrics đồng bộ 5 nguồn**, **SponsorBlock**, **Crossfade** và **Autoplay**.
 
-## Yêu cầu (Windows)
-Cài sẵn `yt-dlp` và `ffmpeg` trong `PATH`:
+## Cài đặt tự động 1 dòng (Khuyên dùng — không cần cài gì thêm)
+Mở **PowerShell** và dán lệnh sau:
 ```powershell
-winget install yt-dlp.yt-dlp Gyan.FFmpeg
+irm https://raw.githubusercontent.com/HungNoPro/discord-yt-music-bot/main/install.ps1 | iex
 ```
+Hoặc mở **CMD** và dán:
+```cmd
+powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/HungNoPro/discord-yt-music-bot/main/install.ps1 | iex"
+```
+*(Lệnh sẽ tự tải bản Portable mới nhất kèm sẵn `yt-dlp` + `ffmpeg`, tạo shortcut ngoài Desktop và mở bot ngay lập tức).*
 
-## Cách chạy nhanh
-1. Mở file `dist\discord-yt-music-bot.exe`.
+## Hoặc chạy thủ công
+1. Tải bản Portable tại mục **Releases**, giải nén và mở `discord-yt-music-bot.exe`.
 2. Lần chạy đầu tiên, dán `DISCORD_TOKEN` vào cửa sổ console (bot tự lưu vào `.env`).
 3. Copy dòng **Link mời bot** in trên console để mời bot vào máy chủ Discord.
 
