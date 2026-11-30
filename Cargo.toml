@@ -1,0 +1,24 @@
+[package]
+name = "discord-yt-music-bot"
+version = "0.1.0"
+edition = "2021"
+description = "Self-hosted lightweight Discord YouTube music bot in Rust"
+
+[dependencies]
+dotenvy = "0.15"
+poise = "0.6"
+rand = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+serde_json = "1"
+serenity = { version = "0.12", default-features = false, features = ["client", "gateway", "rustls_backend", "model", "voice", "cache"] }
+songbird = { version = "0.6", features = ["builtin-queue"] }
+symphonia = { version = "0.5", features = ["aac", "isomp4", "mp3", "ogg", "vorbis", "mkv", "flac", "pcm"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "time", "process"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

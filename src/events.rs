@@ -1,0 +1,242 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use poise::serenity_prelude as serenity;
+use songbird::{Event, EventContext, EventHandler as VoiceEventHandler, Songbird};
+use tracing::{info, warn};
+
+use crate::autoplay;
+use crate::crossfade;
+use crate::panel;
+use crate::sponsorblock;
+use crate::state::{
+    GuildSessionRegistry, GuildVolumeRegistry, IdleTimerRegistry, RecentTrack, TrackMeta,
+};
+
+/// Bắt sự kiện TrackEvent::End để tự động gợi ý bài liên quan (Autoplay) hoặc đếm ngược rời kênh khi hết hàng đợi.
+pub struct TrackEndNotifier {
+    pub guild_id: serenity::GuildId,
+    pub http: Arc<serenity::Http>,
+    pub http_client: reqwest::Client,
+    pub manager: Arc<Songbird>,
+    pub idle_timers: IdleTimerRegistry,
+    pub guild_volumes: GuildVolumeRegistry,
+    pub sessions: GuildSessionRegistry,
+    pub idle_timeout: Duration,
+}
+
+#[serenity::async_trait]
+impl VoiceEventHandler for TrackEndNotifier {
+    async fn act(&self, _ctx: &EventContext<'_>) -> Option<Event> {
+        let Some(call_lock) = self.manager.get(self.guild_id) else {
+            return None;
+        };
+
+        let is_queue_empty = {
+            let call = call_lock.lock().await;
+            call.queue().is_empty()
+        };
+
+        if !is_queue_empty {
+            return None;
+        }
+
+        // Nếu Autoplay đang bật -> tự tìm và phát bài liên quan dựa trên vài bài vừa nghe!
+        if autoplay::enqueue_next_autoplay_track(
+            &self.http_client,
+            self.guild_id,
+            &self.manager,
+            &self.sessions,
+            &self.guild_volumes,
+        )
+        .await
+        {
+            self.idle_timers.cancel(self.guild_id).await;
+            return None;
+        }
+
+        panel::mark_queue_idle(&self.http, self.guild_id, &self.sessions).await;
+
+        let guild_id = self.guild_id;
+        let http = Arc::clone(&self.http);
+        let manager = Arc::clone(&self.manager);
+        let timeout = self.idle_timeout;
+        let timers = self.idle_timers.clone();
+        let sessions = self.sessions.clone();
+
+        info!(
+            "Hàng đợi trống tại guild {}. Bắt đầu đếm ngược {}s để tự động rời kênh.",
+            guild_id,
+            timeout.as_secs()
+        );
+
+        let task = tokio::spawn(async move {
+            tokio::time::sleep(timeout).await;
+
+            if let Some(call_lock) = manager.get(guild_id) {
+                let still_empty = {
+                    let call = call_lock.lock().await;
+                    call.queue().is_empty()
+                };
+                if still_empty {
+                    panel::close_session_panel(
+                        &http,
+                        guild_id,
+                        &sessions,
+                        "Hết nhạc lâu quá không thấy anh gọi thêm bài, em xin phép rời kênh trước nha. Lúc nào muốn nghe lại cứ gọi em!",
+                    )
+                    .await;
+                    if let Err(err) = manager.leave(guild_id).await {
+                        warn!("Không thể tự động rời kênh tại guild {}: {:?}", guild_id, err);
+                    } else {
+                        info!("Đã tự động rời kênh voice tại guild {} do không có nhạc.", guild_id);
+                    }
+                }
+            }
+            timers.cancel(guild_id).await;
+        });
+
+        self.idle_timers.set(guild_id, task.abort_handle()).await;
+        None
+    }
+}
+
+/// Khi bài hát mới bắt đầu phát (hoặc được tiếp tục):
+/// - Hủy timer rời kênh & áp dụng âm lượng đã lưu
+/// - Cập nhật trạng thái kênh voice + Edit Panel duy nhất thông báo bài đang phát
+/// - Khởi chạy đồng bộ Lyric thời gian thực nếu người dùng đang bật Lyrics!
+pub struct TrackPlayNotifier {
+    pub guild_id: serenity::GuildId,
+    pub http: Arc<serenity::Http>,
+    pub http_client: reqwest::Client,
+    pub manager: Arc<Songbird>,
+    pub idle_timers: IdleTimerRegistry,
+    pub guild_volumes: GuildVolumeRegistry,
+    pub sessions: GuildSessionRegistry,
+}
+
+#[serenity::async_trait]
+impl VoiceEventHandler for TrackPlayNotifier {
+    async fn act(&self, ctx: &EventContext<'_>) -> Option<Event> {
+        self.idle_timers.cancel(self.guild_id).await;
+        let vol = self.guild_volumes.get(self.guild_id).await;
+        let mut is_crossfade_incoming = false;
+
+        if let EventContext::Track(track_list) = ctx {
+            for (_state, handle) in *track_list {
+                let uuid_str = handle.uuid().to_string();
+                let meta = handle.data::<TrackMeta>();
+                self.sessions
+                    .record_history(
+                        self.guild_id,
+                        RecentTrack {
+                            video_id: sponsorblock::extract_youtube_video_id(&meta.source_url),
+                            title: meta.title.clone(),
+                            artist: meta.artist.clone(),
+                        },
+                    )
+                    .await;
+
+                if self.sessions.is_fading_track(self.guild_id, &uuid_str).await {
+                    is_crossfade_incoming = true;
+                } else {
+                    let _ = handle.set_volume(vol);
+                }
+            }
+        }
+
+        // Nếu bài mới vừa được Crossfade kích hoạt ở mức âm lượng 0.0 -> để Crossfade hoàn tất fade rồi cập nhật Panel mượt mà!
+        if is_crossfade_incoming {
+            return None;
+        }
+
+        self.sessions.set_lyric_state(self.guild_id, None, None).await;
+
+        panel::sync_panel_and_status(
+            &self.http,
+            self.guild_id,
+            &self.manager,
+            &self.sessions,
+            &self.guild_volumes,
+            true,
+        )
+        .await;
+
+        panel::spawn_lyric_sync_if_enabled(
+            Arc::clone(&self.http),
+            self.http_client.clone(),
+            self.guild_id,
+            Arc::clone(&self.manager),
+            self.sessions.clone(),
+            self.guild_volumes.clone(),
+        )
+        .await;
+
+        sponsorblock::spawn_watcher_if_enabled(
+            self.http_client.clone(),
+            self.guild_id,
+            Arc::clone(&self.manager),
+            self.sessions.clone(),
+        )
+        .await;
+
+        crossfade::spawn_watcher_if_enabled(
+            Arc::clone(&self.http),
+            self.http_client.clone(),
+            self.guild_id,
+            Arc::clone(&self.manager),
+            self.sessions.clone(),
+            self.guild_volumes.clone(),
+        )
+        .await;
+
+        None
+    }
+}
+
+/// Khi bài hát bị tạm dừng: cập nhật trạng thái kênh voice & Edit Panel sang trạng thái tạm dừng.
+pub struct TrackPauseNotifier {
+    pub guild_id: serenity::GuildId,
+    pub http: Arc<serenity::Http>,
+    pub manager: Arc<Songbird>,
+    pub guild_volumes: GuildVolumeRegistry,
+    pub sessions: GuildSessionRegistry,
+}
+
+#[serenity::async_trait]
+impl VoiceEventHandler for TrackPauseNotifier {
+    async fn act(&self, _ctx: &EventContext<'_>) -> Option<Event> {
+        panel::sync_panel_and_status(
+            &self.http,
+            self.guild_id,
+            &self.manager,
+            &self.sessions,
+            &self.guild_volumes,
+            true,
+        )
+        .await;
+        None
+    }
+}
+
+/// Ghi log nếu gặp lỗi giải mã hoặc stream âm thanh.
+pub struct TrackErrorNotifier {
+    pub guild_id: serenity::GuildId,
+}
+
+#[serenity::async_trait]
+impl VoiceEventHandler for TrackErrorNotifier {
+    async fn act(&self, ctx: &EventContext<'_>) -> Option<Event> {
+        if let EventContext::Track(track_list) = ctx {
+            for (state, handle) in *track_list {
+                warn!(
+                    "Lỗi phát track {:?} tại guild {}: {:?}",
+                    handle.uuid(),
+                    self.guild_id,
+                    state.playing
+                );
+            }
+        }
+        None
+    }
+}
