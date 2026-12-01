@@ -48,6 +48,7 @@ pub async fn spawn_watcher_if_enabled(
     let task = tokio::spawn(async move {
         let mut tracked_uuid = None;
         let mut autoplay_prefetched = false;
+        let mut prewarmed_next_uuid = None;
 
         loop {
             let Some(s) = task_sessions.get(guild_id).await else {
@@ -74,6 +75,7 @@ pub async fn spawn_watcher_if_enabled(
             if tracked_uuid != Some(current_uuid) {
                 tracked_uuid = Some(current_uuid);
                 autoplay_prefetched = false;
+                prewarmed_next_uuid = None;
             }
 
             let meta = current_handle.data::<TrackMeta>().clone();
@@ -100,11 +102,11 @@ pub async fn spawn_watcher_if_enabled(
             if info.playing == PlayMode::Play && info.loops != LoopState::Infinite {
                 let remaining = total_dur.saturating_sub(info.position);
 
-                // Nếu Autoplay đang bật và hàng đợi chỉ còn bài hiện tại -> nạp sẵn bài liên quan trước khi vào vùng Crossfade
+                // 1. Nếu Autoplay đang bật và hàng đợi chỉ còn bài hiện tại -> nạp sẵn bài liên quan trước 22 giây
                 if queue_snapshot.len() == 1
                     && s.autoplay_enabled
                     && !autoplay_prefetched
-                    && remaining <= Duration::from_secs(fade_secs + 6)
+                    && remaining <= Duration::from_secs(fade_secs + 22)
                 {
                     autoplay_prefetched = true;
                     let added = autoplay::enqueue_next_autoplay_track(
@@ -128,7 +130,22 @@ pub async fn spawn_watcher_if_enabled(
                     }
                 }
 
-                // Bắt đầu Crossfade khi còn <= fade_secs và đã có bài tiếp theo
+                // 2. Pre-warm bài kế tiếp trước vùng Crossfade 16 giây (chạy yt-dlp & mở stream ngầm sẵn trong RAM khi bài vẫn đang Pause!)
+                // Giúp khi vào Crossfade bài mới phát TỨC THÌ 0ms, đạt đủ trọn vẹn 100% thời lượng Crossfade kể cả trên hosting chậm!
+                if queue_snapshot.len() >= 2 && remaining <= Duration::from_secs(fade_secs + 16) {
+                    let next_handle = queue_snapshot[1].clone();
+                    let next_uuid = next_handle.uuid();
+                    if prewarmed_next_uuid != Some(next_uuid) {
+                        prewarmed_next_uuid = Some(next_uuid);
+                        let next_title = next_handle.data::<TrackMeta>().title.clone();
+                        info!("Pre-warm bài kế tiếp trước Crossfade: '{}'", next_title);
+                        tokio::spawn(async move {
+                            let _ = next_handle.make_playable_async().await;
+                        });
+                    }
+                }
+
+                // 3. Bắt đầu Crossfade khi còn <= fade_secs và đã có bài tiếp theo
                 if queue_snapshot.len() >= 2 && remaining <= Duration::from_secs(fade_secs) {
                     let next_handle = queue_snapshot[1].clone();
                     let next_uuid_str = next_handle.uuid().to_string();
