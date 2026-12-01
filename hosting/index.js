@@ -1,15 +1,16 @@
 // Bộ khởi động bot Rust trên hosting Node.js 24 (ENDHOST / Pterodactyl Linux x64 & ARM64)
-// Tự nhận diện kiến trúc CPU (x64 / arm64) để tải đúng file chạy — không cần npm install.
+// Tự nhận diện kiến trúc CPU (x64 / arm64) & distro (Alpine musl / Debian glibc) — không cần npm install.
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { spawn } = require("node:child_process");
+const { spawn, spawnSync } = require("node:child_process");
 const { Readable } = require("node:stream");
 const { finished } = require("node:stream/promises");
 
 const REPO = "HungNoPro/discord-yt-music-bot";
 const ARCH = process.arch; // "x64" hoặc "arm64"
 const IS_ARM64 = ARCH === "arm64";
+const IS_ALPINE = fs.existsSync("/etc/alpine-release");
 
 const BIN_DIR = path.join(__dirname, "bin", ARCH);
 const BOT_BIN = path.join(BIN_DIR, "discord-yt-music-bot");
@@ -20,9 +21,10 @@ const BOT_URL = IS_ARM64
   ? `https://github.com/${REPO}/releases/latest/download/discord-yt-music-bot-linux-arm64`
   : `https://github.com/${REPO}/releases/latest/download/discord-yt-music-bot-linux`;
 
-const YTDLP_URL = IS_ARM64
-  ? "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux_aarch64"
-  : "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux";
+const YTDLP_ASSET = IS_ALPINE
+  ? (IS_ARM64 ? "yt-dlp_musllinux_aarch64" : "yt-dlp_musllinux")
+  : (IS_ARM64 ? "yt-dlp_linux_aarch64" : "yt-dlp_linux");
+const YTDLP_URL = `https://github.com/yt-dlp/yt-dlp/releases/latest/download/${YTDLP_ASSET}`;
 
 const FFMPEG_URL = IS_ARM64
   ? "https://github.com/eugeneware/ffmpeg-static/releases/latest/download/ffmpeg-linux-arm64"
@@ -38,6 +40,12 @@ function isValidElf(filePath) {
   } catch {
     return false;
   }
+}
+
+function canExecute(binPath, args) {
+  if (!isValidElf(binPath)) return false;
+  const res = spawnSync(binPath, args, { stdio: "ignore" });
+  return res.status === 0;
 }
 
 async function downloadFile(url, dest, label) {
@@ -65,10 +73,10 @@ async function ensureBinaries() {
   if (forceUpdate || !isValidElf(BOT_BIN)) {
     await downloadFile(BOT_URL, BOT_BIN, `discord-yt-music-bot (Linux ${ARCH})`);
   }
-  if (!isValidElf(YTDLP_BIN)) {
-    await downloadFile(YTDLP_URL, YTDLP_BIN, `yt-dlp (Linux ${ARCH})`);
+  if (!canExecute(YTDLP_BIN, ["--version"])) {
+    await downloadFile(YTDLP_URL, YTDLP_BIN, `${YTDLP_ASSET}`);
   }
-  if (!isValidElf(FFMPEG_BIN)) {
+  if (!canExecute(FFMPEG_BIN, ["-version"])) {
     await downloadFile(FFMPEG_URL, FFMPEG_BIN, `ffmpeg (Linux ${ARCH})`);
   }
 
@@ -78,7 +86,9 @@ async function ensureBinaries() {
 }
 
 async function main() {
-  console.log(`[ENDHOST] He thong: ${process.platform} / ${ARCH}`);
+  console.log(
+    `[ENDHOST] He thong: ${process.platform} / ${ARCH} (${IS_ALPINE ? "Alpine musl" : "glibc"})`
+  );
 
   if (!fs.existsSync(path.join(__dirname, ".env")) && !process.env.DISCORD_TOKEN) {
     console.error("[ENDHOST] Thieu file .env hoac bien moi truong DISCORD_TOKEN!");
