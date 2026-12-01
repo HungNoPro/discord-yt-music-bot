@@ -83,13 +83,49 @@ async function downloadFile(url, dest, label) {
   console.log(`[ENDHOST] Da tai xong ${label} (${sizeMb} MB).`);
 }
 
+function resolveNetscapeCookies() {
+  if (!fs.existsSync(COOKIES_FILE) || fs.statSync(COOKIES_FILE).size <= 20) {
+    return null;
+  }
+  const raw = fs.readFileSync(COOKIES_FILE, "utf8").trim();
+  // Nếu người dùng xuất nhầm định dạng JSON (Cookie-Editor, v.v.) -> tự động chuyển sang chuẩn Netscape cho yt-dlp!
+  if (raw.startsWith("[") || raw.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(raw);
+      const list = Array.isArray(parsed) ? parsed : (parsed.cookies || []);
+      if (Array.isArray(list) && list.length > 0) {
+        const netscapeLines = ["# Netscape HTTP Cookie File"];
+        for (const c of list) {
+          if (!c || !c.domain || !c.name) continue;
+          const domain = String(c.domain);
+          const includeSub = domain.startsWith(".") ? "TRUE" : "FALSE";
+          const cookiePath = c.path ? String(c.path) : "/";
+          const secure = c.secure ? "TRUE" : "FALSE";
+          const expiry = c.expirationDate ? Math.floor(Number(c.expirationDate)) : 0;
+          const name = String(c.name).replace(/[\t\r\n]/g, "");
+          const value = String(c.value ?? "").replace(/[\t\r\n]/g, "");
+          netscapeLines.push(`${domain}\t${includeSub}\t${cookiePath}\t${secure}\t${expiry}\t${name}\t${value}`);
+        }
+        const convertedPath = path.join(CONFIG_DIR, "cookies.netscape.txt");
+        fs.writeFileSync(convertedPath, netscapeLines.join("\n") + "\n", "utf8");
+        console.log(`[ENDHOST] Da tu dong chuyen cookies.txt (JSON -> Netscape, ${netscapeLines.length - 1} cookies).`);
+        return convertedPath;
+      }
+    } catch (err) {
+      console.error("[ENDHOST] Khong chuyen doi duoc cookies.txt JSON:", err.message);
+    }
+  }
+  return COOKIES_FILE;
+}
+
 function writeYtdlpConfig() {
   fs.mkdirSync(CONFIG_DIR, { recursive: true });
   const lines = [
     `--js-runtimes node:${process.execPath}`,
   ];
-  if (fs.existsSync(COOKIES_FILE) && fs.statSync(COOKIES_FILE).size > 20) {
-    lines.push(`--cookies ${COOKIES_FILE}`);
+  const activeCookies = resolveNetscapeCookies();
+  if (activeCookies) {
+    lines.push(`--cookies ${activeCookies}`);
     console.log("[ENDHOST] Da kich hoat cookies.txt cho yt-dlp (vuot chan YouTube Datacenter).");
   } else {
     console.log("[ENDHOST] Chua co cookies.txt — neu YouTube bao 'Sign in to confirm you're not a bot', hay upload cookies.txt vao thu muc goc roi Restart.");
