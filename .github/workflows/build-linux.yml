@@ -44,25 +44,20 @@ jobs:
 
   build-linux-arm64:
     runs-on: ubuntu-24.04-arm
-    container:
-      image: rust:alpine
     steps:
-      - name: Install static musl build deps
-        run: |
-          apk add --no-cache build-base cmake pkgconf git github-cli
-
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Build fully static musl binary (Linux ARM64)
-        env:
-          RUSTFLAGS: "-C target-feature=+crt-static"
+      - name: Build fully static musl binary inside rust:alpine (Linux ARM64)
         run: |
-          cargo build --release --target aarch64-unknown-linux-musl
-          cp target/aarch64-unknown-linux-musl/release/discord-yt-music-bot discord-yt-music-bot-linux-arm64
-          chmod +x discord-yt-music-bot-linux-arm64
-          ls -lh discord-yt-music-bot-linux-arm64
-          ldd discord-yt-music-bot-linux-arm64 || true
+          docker run --rm -v "$PWD:/work" -w /work rust:alpine sh -e -c "
+            apk add --no-cache build-base cmake pkgconf
+            RUSTFLAGS='-C target-feature=+crt-static' cargo build --release --target aarch64-unknown-linux-musl
+            cp target/aarch64-unknown-linux-musl/release/discord-yt-music-bot discord-yt-music-bot-linux-arm64
+            chmod +x discord-yt-music-bot-linux-arm64
+            ls -lh discord-yt-music-bot-linux-arm64
+            ldd discord-yt-music-bot-linux-arm64 || true
+          "
 
       - name: Upload Linux ARM64 binary to Release v1.0.0
         env:
