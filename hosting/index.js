@@ -1,5 +1,5 @@
-// Bộ khởi động bot Rust trên hosting Node.js 24 (ENDHOST / Pterodactyl Linux x86_64)
-// Không cần npm install — dùng sẵn fetch & child_process tích hợp trong Node.js 24.
+// Bộ khởi động bot Rust trên hosting Node.js 24 (ENDHOST / Pterodactyl Linux x64 & ARM64)
+// Tự nhận diện kiến trúc CPU (x64 / arm64) để tải đúng file chạy — không cần npm install.
 
 const fs = require("node:fs");
 const path = require("node:path");
@@ -8,14 +8,37 @@ const { Readable } = require("node:stream");
 const { finished } = require("node:stream/promises");
 
 const REPO = "HungNoPro/discord-yt-music-bot";
-const BIN_DIR = path.join(__dirname, "bin");
+const ARCH = process.arch; // "x64" hoặc "arm64"
+const IS_ARM64 = ARCH === "arm64";
+
+const BIN_DIR = path.join(__dirname, "bin", ARCH);
 const BOT_BIN = path.join(BIN_DIR, "discord-yt-music-bot");
 const YTDLP_BIN = path.join(BIN_DIR, "yt-dlp");
 const FFMPEG_BIN = path.join(BIN_DIR, "ffmpeg");
 
-const BOT_URL = `https://github.com/${REPO}/releases/latest/download/discord-yt-music-bot-linux`;
-const YTDLP_URL = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux";
-const FFMPEG_URL = "https://github.com/eugeneware/ffmpeg-static/releases/latest/download/ffmpeg-linux-x64";
+const BOT_URL = IS_ARM64
+  ? `https://github.com/${REPO}/releases/latest/download/discord-yt-music-bot-linux-arm64`
+  : `https://github.com/${REPO}/releases/latest/download/discord-yt-music-bot-linux`;
+
+const YTDLP_URL = IS_ARM64
+  ? "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux_aarch64"
+  : "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux";
+
+const FFMPEG_URL = IS_ARM64
+  ? "https://github.com/eugeneware/ffmpeg-static/releases/latest/download/ffmpeg-linux-arm64"
+  : "https://github.com/eugeneware/ffmpeg-static/releases/latest/download/ffmpeg-linux-x64";
+
+function isValidElf(filePath) {
+  try {
+    const fd = fs.openSync(filePath, "r");
+    const buf = Buffer.alloc(4);
+    fs.readSync(fd, buf, 0, 4, 0);
+    fs.closeSync(fd);
+    return buf[0] === 0x7f && buf[1] === 0x45 && buf[2] === 0x4c && buf[3] === 0x46;
+  } catch {
+    return false;
+  }
+}
 
 async function downloadFile(url, dest, label) {
   console.log(`[ENDHOST] Dang tai ${label}...`);
@@ -39,14 +62,14 @@ async function ensureBinaries() {
   fs.mkdirSync(BIN_DIR, { recursive: true });
   const forceUpdate = process.env.AUTO_UPDATE === "1";
 
-  if (forceUpdate || !fs.existsSync(BOT_BIN)) {
-    await downloadFile(BOT_URL, BOT_BIN, "discord-yt-music-bot (Linux)");
+  if (forceUpdate || !isValidElf(BOT_BIN)) {
+    await downloadFile(BOT_URL, BOT_BIN, `discord-yt-music-bot (Linux ${ARCH})`);
   }
-  if (!fs.existsSync(YTDLP_BIN)) {
-    await downloadFile(YTDLP_URL, YTDLP_BIN, "yt-dlp (Linux)");
+  if (!isValidElf(YTDLP_BIN)) {
+    await downloadFile(YTDLP_URL, YTDLP_BIN, `yt-dlp (Linux ${ARCH})`);
   }
-  if (!fs.existsSync(FFMPEG_BIN)) {
-    await downloadFile(FFMPEG_URL, FFMPEG_BIN, "ffmpeg (Linux)");
+  if (!isValidElf(FFMPEG_BIN)) {
+    await downloadFile(FFMPEG_URL, FFMPEG_BIN, `ffmpeg (Linux ${ARCH})`);
   }
 
   for (const bin of [BOT_BIN, YTDLP_BIN, FFMPEG_BIN]) {
@@ -55,6 +78,8 @@ async function ensureBinaries() {
 }
 
 async function main() {
+  console.log(`[ENDHOST] He thong: ${process.platform} / ${ARCH}`);
+
   if (!fs.existsSync(path.join(__dirname, ".env")) && !process.env.DISCORD_TOKEN) {
     console.error("[ENDHOST] Thieu file .env hoac bien moi truong DISCORD_TOKEN!");
     console.error("[ENDHOST] Hay tao file .env trong thu muc goc voi noi dung:");

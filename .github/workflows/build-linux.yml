@@ -14,7 +14,7 @@ permissions:
   contents: write
 
 jobs:
-  build-linux:
+  build-linux-x64:
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout repository
@@ -40,8 +40,40 @@ jobs:
           chmod +x discord-yt-music-bot-linux
           ls -lh discord-yt-music-bot-linux
 
-      - name: Upload Linux binary to Release v1.0.0
+      - name: Upload Linux x64 binary to Release v1.0.0
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release upload v1.0.0 discord-yt-music-bot-linux --clobber
+
+  build-linux-arm64:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install native audio build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake build-essential pkg-config libopus-dev
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary (Linux ARM64)
+        run: cargo build --release
+
+      - name: Prepare binary asset
+        run: |
+          cp target/release/discord-yt-music-bot discord-yt-music-bot-linux-arm64
+          chmod +x discord-yt-music-bot-linux-arm64
+          ls -lh discord-yt-music-bot-linux-arm64
+
+      - name: Upload Linux ARM64 binary to Release v1.0.0
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload v1.0.0 discord-yt-music-bot-linux-arm64 --clobber
