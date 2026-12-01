@@ -1,0 +1,47 @@
+name: Build Linux Release
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["main"]
+    paths:
+      - "src/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/build-linux.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install native audio build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake build-essential pkg-config libopus-dev
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary (Linux x86_64)
+        run: cargo build --release
+
+      - name: Prepare binary asset
+        run: |
+          cp target/release/discord-yt-music-bot discord-yt-music-bot-linux
+          chmod +x discord-yt-music-bot-linux
+          ls -lh discord-yt-music-bot-linux
+
+      - name: Upload Linux binary to Release v1.0.0
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload v1.0.0 discord-yt-music-bot-linux --clobber
