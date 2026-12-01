@@ -13,6 +13,7 @@ const IS_ARM64 = ARCH === "arm64";
 const IS_ALPINE = fs.existsSync("/etc/alpine-release");
 
 const BIN_DIR = path.join(__dirname, "bin", ARCH);
+const TMP_DIR = path.join(__dirname, "tmp");
 const BOT_BIN = path.join(BIN_DIR, "discord-yt-music-bot");
 const YTDLP_BIN = path.join(BIN_DIR, "yt-dlp");
 const FFMPEG_BIN = path.join(BIN_DIR, "ffmpeg");
@@ -30,6 +31,14 @@ const FFMPEG_URL = IS_ARM64
   ? "https://github.com/eugeneware/ffmpeg-static/releases/latest/download/ffmpeg-linux-arm64"
   : "https://github.com/eugeneware/ffmpeg-static/releases/latest/download/ffmpeg-linux-x64";
 
+const RUN_ENV = {
+  ...process.env,
+  PATH: `${BIN_DIR}:${process.env.PATH || ""}`,
+  TMPDIR: TMP_DIR,
+  TEMP: TMP_DIR,
+  TMP: TMP_DIR,
+};
+
 function isValidElf(filePath) {
   try {
     const fd = fs.openSync(filePath, "r");
@@ -42,10 +51,14 @@ function isValidElf(filePath) {
   }
 }
 
-function canExecute(binPath, args) {
-  if (!isValidElf(binPath)) return false;
-  const res = spawnSync(binPath, args, { stdio: "ignore" });
-  return res.status === 0;
+function testExec(binPath, args) {
+  if (!isValidElf(binPath)) return { ok: false, reason: "invalid ELF" };
+  const res = spawnSync(binPath, args, { env: RUN_ENV, encoding: "utf8" });
+  if (res.status === 0) {
+    return { ok: true, out: (res.stdout || "").trim().split("\n")[0] };
+  }
+  const detail = res.error ? res.error.message : (res.stderr || res.stdout || `exit ${res.status}`).trim();
+  return { ok: false, reason: detail };
 }
 
 async function downloadFile(url, dest, label) {
@@ -68,16 +81,34 @@ async function downloadFile(url, dest, label) {
 
 async function ensureBinaries() {
   fs.mkdirSync(BIN_DIR, { recursive: true });
+  fs.mkdirSync(TMP_DIR, { recursive: true });
   const forceUpdate = process.env.AUTO_UPDATE === "1";
 
   if (forceUpdate || !isValidElf(BOT_BIN)) {
     await downloadFile(BOT_URL, BOT_BIN, `discord-yt-music-bot (Linux ${ARCH})`);
   }
-  if (!canExecute(YTDLP_BIN, ["--version"])) {
-    await downloadFile(YTDLP_URL, YTDLP_BIN, `${YTDLP_ASSET}`);
+
+  let ytdlpCheck = testExec(YTDLP_BIN, ["--version"]);
+  if (!ytdlpCheck.ok) {
+    console.log(`[ENDHOST] yt-dlp chua chay duoc (${ytdlpCheck.reason}) -> dang tai ${YTDLP_ASSET}...`);
+    await downloadFile(YTDLP_URL, YTDLP_BIN, YTDLP_ASSET);
+    ytdlpCheck = testExec(YTDLP_BIN, ["--version"]);
+    if (ytdlpCheck.ok) {
+      console.log(`[ENDHOST] yt-dlp san sang: ${ytdlpCheck.out}`);
+    } else {
+      console.error(`[ENDHOST] Canh bao: yt-dlp van bao loi sau khi tai: ${ytdlpCheck.reason}`);
+    }
+  } else {
+    console.log(`[ENDHOST] yt-dlp san sang: ${ytdlpCheck.out}`);
   }
-  if (!canExecute(FFMPEG_BIN, ["-version"])) {
+
+  let ffmpegCheck = testExec(FFMPEG_BIN, ["-version"]);
+  if (!ffmpegCheck.ok) {
     await downloadFile(FFMPEG_URL, FFMPEG_BIN, `ffmpeg (Linux ${ARCH})`);
+    ffmpegCheck = testExec(FFMPEG_BIN, ["-version"]);
+  }
+  if (ffmpegCheck.ok) {
+    console.log(`[ENDHOST] ffmpeg san sang: ${ffmpegCheck.out}`);
   }
 
   for (const bin of [BOT_BIN, YTDLP_BIN, FFMPEG_BIN]) {
@@ -103,10 +134,7 @@ async function main() {
   const child = spawn(BOT_BIN, [], {
     cwd: __dirname,
     stdio: "inherit",
-    env: {
-      ...process.env,
-      PATH: `${BIN_DIR}:${process.env.PATH || ""}`,
-    },
+    env: RUN_ENV,
   });
 
   const forwardSignal = (sig) => {
