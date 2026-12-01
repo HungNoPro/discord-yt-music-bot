@@ -1047,8 +1047,11 @@ pub async fn play(
                     source_icon: Some(ICON_SPOTIFY.to_string()),
                     accent_color: 0x1DB954,
                 };
+                let preload = meta
+                    .duration
+                    .map(|d| d.saturating_sub(Duration::from_secs(10)));
                 let track = Track::new_with_data(input, Arc::new(meta)).volume(vol);
-                call.enqueue(track).await;
+                call.enqueue_with_preload(track, preload);
             }
             call.queue().len()
         };
@@ -1300,8 +1303,11 @@ pub async fn play(
 
     let queue_position = {
         let mut call = call_lock.lock().await;
+        let preload = track_meta
+            .duration
+            .map(|d| d.saturating_sub(Duration::from_secs(10)));
         let track = Track::new_with_data(input, Arc::new(track_meta.clone())).volume(vol);
-        call.enqueue(track).await;
+        call.enqueue_with_preload(track, preload);
         call.queue().len()
     };
 

@@ -278,10 +278,13 @@ pub async fn enqueue_next_autoplay_track(
         accent_color: 0x1DB954,
     };
 
+    let preload = candidate
+        .duration
+        .map(|d| d.saturating_sub(Duration::from_secs(10)));
     let track = Track::new_with_data(input, Arc::new(meta)).volume(vol);
     {
         let mut call = call_lock.lock().await;
-        call.enqueue(track).await;
+        call.enqueue_with_preload(track, preload);
     }
 
     info!(

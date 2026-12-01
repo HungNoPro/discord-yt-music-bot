@@ -130,9 +130,8 @@ pub async fn spawn_watcher_if_enabled(
                     }
                 }
 
-                // 2. Pre-warm bài kế tiếp trước vùng Crossfade 16 giây (chạy yt-dlp & mở stream ngầm sẵn trong RAM khi bài vẫn đang Pause!)
-                // Giúp khi vào Crossfade bài mới phát TỨC THÌ 0ms, đạt đủ trọn vẹn 100% thời lượng Crossfade kể cả trên hosting chậm!
-                if queue_snapshot.len() >= 2 && remaining <= Duration::from_secs(fade_secs + 16) {
+                // 2. Pre-warm bài kế tiếp trước vùng Crossfade 18 giây (chạy yt-dlp & mở stream ngầm sẵn trong RAM khi bài vẫn đang Pause!)
+                if queue_snapshot.len() >= 2 && remaining <= Duration::from_secs(fade_secs + 18) {
                     let next_handle = queue_snapshot[1].clone();
                     let next_uuid = next_handle.uuid();
                     if prewarmed_next_uuid != Some(next_uuid) {
@@ -150,21 +149,45 @@ pub async fn spawn_watcher_if_enabled(
                     let next_handle = queue_snapshot[1].clone();
                     let next_uuid_str = next_handle.uuid().to_string();
                     let target_vol = guild_volumes.get(guild_id).await;
-                    let fade_ms = remaining.as_millis().clamp(1200, (fade_secs as u128) * 1000);
-                    let steps = (fade_ms / 100).max(10) as u32;
-
-                    info!(
-                        "Crossfade ({}ms): '{}' -> '{}'",
-                        fade_ms,
-                        meta.title,
-                        next_handle.data::<TrackMeta>().title
-                    );
 
                     task_sessions
                         .set_fading_track(guild_id, Some(next_uuid_str))
                         .await;
                     let _ = next_handle.set_volume(0.0);
                     let _ = next_handle.play();
+
+                    // Chờ bài mới thực sự bắt đầu xuất mẫu âm thanh (position > 0) trước khi giảm âm bài cũ,
+                    // tránh trường hợp bài cũ nhỏ dần về 0 trong khi bài mới vẫn đang đệm mạng!
+                    let mut next_ready = false;
+                    for _ in 0..40 {
+                        if let Ok(ni) = next_handle.get_info().await {
+                            if ni.position > Duration::ZERO {
+                                next_ready = true;
+                                break;
+                            }
+                        }
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+
+                    // Tính lại đúng phần thời gian còn lại của bài cũ để trộn trọn vẹn 2 bài chồng lên nhau
+                    let actual_remaining = current_handle
+                        .get_info()
+                        .await
+                        .ok()
+                        .map(|ci| total_dur.saturating_sub(ci.position))
+                        .unwrap_or(remaining);
+                    let fade_ms = actual_remaining
+                        .as_millis()
+                        .clamp(1200, (fade_secs as u128) * 1000);
+                    let steps = (fade_ms / 100).max(10) as u32;
+
+                    info!(
+                        "Crossfade ({}ms, next_ready={}): '{}' -> '{}'",
+                        fade_ms,
+                        next_ready,
+                        meta.title,
+                        next_handle.data::<TrackMeta>().title
+                    );
 
                     let mut paused_by_user = false;
                     let mut current_already_ended = false;
