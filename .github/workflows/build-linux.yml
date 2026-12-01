@@ -16,29 +16,25 @@ permissions:
 jobs:
   build-linux-x64:
     runs-on: ubuntu-22.04
+    container:
+      image: rust:alpine
     steps:
+      - name: Install static musl build deps
+        run: |
+          apk add --no-cache build-base cmake pkgconf opus-dev opus-static git github-cli
+
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install native audio build deps
+      - name: Build fully static musl binary (Linux x86_64)
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static"
         run: |
-          sudo apt-get update
-          sudo apt-get install -y cmake build-essential pkg-config libopus-dev
-
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Cargo build
-        uses: Swatinem/rust-cache@v2
-
-      - name: Build release binary (Linux x86_64)
-        run: cargo build --release
-
-      - name: Prepare binary asset
-        run: |
-          cp target/release/discord-yt-music-bot discord-yt-music-bot-linux
+          cargo build --release --target x86_64-unknown-linux-musl
+          cp target/x86_64-unknown-linux-musl/release/discord-yt-music-bot discord-yt-music-bot-linux
           chmod +x discord-yt-music-bot-linux
           ls -lh discord-yt-music-bot-linux
+          ldd discord-yt-music-bot-linux || true
 
       - name: Upload Linux x64 binary to Release v1.0.0
         env:
@@ -48,29 +44,25 @@ jobs:
 
   build-linux-arm64:
     runs-on: ubuntu-24.04-arm
+    container:
+      image: rust:alpine
     steps:
+      - name: Install static musl build deps
+        run: |
+          apk add --no-cache build-base cmake pkgconf opus-dev opus-static git github-cli
+
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install native audio build deps
+      - name: Build fully static musl binary (Linux ARM64)
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static"
         run: |
-          sudo apt-get update
-          sudo apt-get install -y cmake build-essential pkg-config libopus-dev
-
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Cargo build
-        uses: Swatinem/rust-cache@v2
-
-      - name: Build release binary (Linux ARM64)
-        run: cargo build --release
-
-      - name: Prepare binary asset
-        run: |
-          cp target/release/discord-yt-music-bot discord-yt-music-bot-linux-arm64
+          cargo build --release --target aarch64-unknown-linux-musl
+          cp target/aarch64-unknown-linux-musl/release/discord-yt-music-bot discord-yt-music-bot-linux-arm64
           chmod +x discord-yt-music-bot-linux-arm64
           ls -lh discord-yt-music-bot-linux-arm64
+          ldd discord-yt-music-bot-linux-arm64 || true
 
       - name: Upload Linux ARM64 binary to Release v1.0.0
         env:
