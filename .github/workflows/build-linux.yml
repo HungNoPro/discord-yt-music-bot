@@ -21,7 +21,7 @@ jobs:
     steps:
       - name: Install static musl build deps
         run: |
-          apk add --no-cache build-base cmake pkgconf opus-dev opus-static git github-cli
+          apk add --no-cache build-base cmake pkgconf git github-cli
 
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -49,7 +49,7 @@ jobs:
     steps:
       - name: Install static musl build deps
         run: |
-          apk add --no-cache build-base cmake pkgconf opus-dev opus-static git github-cli
+          apk add --no-cache build-base cmake pkgconf git github-cli
 
       - name: Checkout repository
         uses: actions/checkout@v4
