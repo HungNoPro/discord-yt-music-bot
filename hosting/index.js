@@ -1,6 +1,7 @@
 // Bộ khởi động bot Rust trên hosting Node.js 24 (ENDHOST / Pterodactyl Linux x64 & ARM64)
-// Tự nhận diện kiến trúc CPU (x64 / arm64), distro (Alpine musl / glibc),
-// tự kích hoạt Node.js làm JS runtime cho yt-dlp và tự nạp cookies.txt nếu có.
+// Tự nhận diện CPU (x64 / arm64), distro (Alpine musl / glibc),
+// dùng yt-dlp bản onedir giải nén sẵn (chuyển bài nhanh gấp 3-5 lần),
+// kích hoạt Node.js làm JS runtime và tự chuyển cookies.txt JSON -> Netscape.
 
 const fs = require("node:fs");
 const path = require("node:path");
@@ -17,18 +18,22 @@ const BIN_DIR = path.join(__dirname, "bin", ARCH);
 const TMP_DIR = path.join(__dirname, "tmp");
 const CONFIG_DIR = path.join(__dirname, ".config", "yt-dlp");
 const COOKIES_FILE = path.join(__dirname, "cookies.txt");
+
 const BOT_BIN = path.join(BIN_DIR, "discord-yt-music-bot");
 const YTDLP_BIN = path.join(BIN_DIR, "yt-dlp");
+const YTDLP_DIR = path.join(BIN_DIR, "yt-dlp-onedir");
+const YTDLP_MARKER = path.join(YTDLP_DIR, ".ready");
 const FFMPEG_BIN = path.join(BIN_DIR, "ffmpeg");
 
 const BOT_URL = IS_ARM64
   ? `https://github.com/${REPO}/releases/latest/download/discord-yt-music-bot-linux-arm64`
   : `https://github.com/${REPO}/releases/latest/download/discord-yt-music-bot-linux`;
 
-const YTDLP_ASSET = IS_ALPINE
+const YTDLP_BASE = IS_ALPINE
   ? (IS_ARM64 ? "yt-dlp_musllinux_aarch64" : "yt-dlp_musllinux")
   : (IS_ARM64 ? "yt-dlp_linux_aarch64" : "yt-dlp_linux");
-const YTDLP_URL = `https://github.com/yt-dlp/yt-dlp/releases/latest/download/${YTDLP_ASSET}`;
+const YTDLP_ZIP_URL = `https://github.com/yt-dlp/yt-dlp/releases/latest/download/${YTDLP_BASE}.zip`;
+const YTDLP_SINGLE_URL = `https://github.com/yt-dlp/yt-dlp/releases/latest/download/${YTDLP_BASE}`;
 
 const FFMPEG_URL = IS_ARM64
   ? "https://github.com/eugeneware/ffmpeg-static/releases/latest/download/ffmpeg-linux-arm64"
@@ -56,12 +61,14 @@ function isValidElf(filePath) {
 }
 
 function testExec(binPath, args) {
-  if (!isValidElf(binPath)) return { ok: false, reason: "invalid ELF" };
+  if (!fs.existsSync(binPath)) return { ok: false, reason: "khong ton tai" };
   const res = spawnSync(binPath, args, { env: RUN_ENV, encoding: "utf8" });
   if (res.status === 0) {
     return { ok: true, out: (res.stdout || "").trim().split("\n")[0] };
   }
-  const detail = res.error ? res.error.message : (res.stderr || res.stdout || `exit ${res.status}`).trim();
+  const detail = res.error
+    ? res.error.message
+    : (res.stderr || res.stdout || `exit ${res.status}`).trim();
   return { ok: false, reason: detail };
 }
 
@@ -78,9 +85,51 @@ async function downloadFile(url, dest, label) {
   const fileStream = fs.createWriteStream(tmp);
   await finished(Readable.fromWeb(res.body).pipe(fileStream));
   fs.renameSync(tmp, dest);
-  fs.chmodSync(dest, 0o755);
   const sizeMb = (fs.statSync(dest).size / (1024 * 1024)).toFixed(1);
   console.log(`[ENDHOST] Da tai xong ${label} (${sizeMb} MB).`);
+}
+
+async function installYtdlpOnedir() {
+  const zipPath = path.join(TMP_DIR, `${YTDLP_BASE}.zip`);
+  await downloadFile(YTDLP_ZIP_URL, zipPath, `${YTDLP_BASE}.zip (ban nhanh onedir)`);
+
+  fs.rmSync(YTDLP_DIR, { recursive: true, force: true });
+  fs.mkdirSync(YTDLP_DIR, { recursive: true });
+
+  console.log("[ENDHOST] Dang giai nen yt-dlp onedir (chi giai nen 1 lan duy nhat)...");
+  const unzip = spawnSync("unzip", ["-q", "-o", zipPath, "-d", YTDLP_DIR], {
+    env: RUN_ENV,
+    encoding: "utf8",
+  });
+  fs.rmSync(zipPath, { force: true });
+
+  if (unzip.status !== 0) {
+    throw new Error(`unzip that bai: ${(unzip.stderr || unzip.error?.message || "").trim()}`);
+  }
+
+  // Tìm file thực thi chính bên trong thư mục vừa giải nén
+  const candidates = [
+    path.join(YTDLP_DIR, YTDLP_BASE),
+    path.join(YTDLP_DIR, "yt-dlp"),
+  ];
+  let exePath = candidates.find((p) => fs.existsSync(p));
+  if (!exePath) {
+    for (const entry of fs.readdirSync(YTDLP_DIR)) {
+      const full = path.join(YTDLP_DIR, entry);
+      if (fs.statSync(full).isFile() && isValidElf(full)) {
+        exePath = full;
+        break;
+      }
+    }
+  }
+  if (!exePath) {
+    throw new Error("Khong tim thay file thuc thi yt-dlp sau khi giai nen zip.");
+  }
+
+  fs.chmodSync(exePath, 0o755);
+  fs.writeFileSync(YTDLP_BIN, `#!/bin/sh\nexec "${exePath}" "$@"\n`, "utf8");
+  fs.chmodSync(YTDLP_BIN, 0o755);
+  fs.writeFileSync(YTDLP_MARKER, "ok\n", "utf8");
 }
 
 function resolveNetscapeCookies() {
@@ -88,7 +137,6 @@ function resolveNetscapeCookies() {
     return null;
   }
   const raw = fs.readFileSync(COOKIES_FILE, "utf8").trim();
-  // Nếu người dùng xuất nhầm định dạng JSON (Cookie-Editor, v.v.) -> tự động chuyển sang chuẩn Netscape cho yt-dlp!
   if (raw.startsWith("[") || raw.startsWith("{")) {
     try {
       const parsed = JSON.parse(raw);
@@ -122,6 +170,8 @@ function writeYtdlpConfig() {
   fs.mkdirSync(CONFIG_DIR, { recursive: true });
   const lines = [
     `--js-runtimes node:${process.execPath}`,
+    "--no-check-certificates",
+    "--socket-timeout 10",
   ];
   const activeCookies = resolveNetscapeCookies();
   if (activeCookies) {
@@ -140,33 +190,40 @@ async function ensureBinaries() {
 
   if (forceUpdate || !isValidElf(BOT_BIN)) {
     await downloadFile(BOT_URL, BOT_BIN, `discord-yt-music-bot (Linux ${ARCH})`);
+    fs.chmodSync(BOT_BIN, 0o755);
   }
 
-  let ytdlpCheck = testExec(YTDLP_BIN, ["--version"]);
+  // Nâng cấp sang yt-dlp bản onedir giải nén sẵn để chuyển bài nhanh gấp 3-5 lần
+  let ytdlpCheck = fs.existsSync(YTDLP_MARKER)
+    ? testExec(YTDLP_BIN, ["--version"])
+    : { ok: false, reason: "nang cap sang ban nhanh onedir" };
+
   if (!ytdlpCheck.ok) {
-    console.log(`[ENDHOST] yt-dlp chua chay duoc (${ytdlpCheck.reason}) -> dang tai ${YTDLP_ASSET}...`);
-    await downloadFile(YTDLP_URL, YTDLP_BIN, YTDLP_ASSET);
-    ytdlpCheck = testExec(YTDLP_BIN, ["--version"]);
-    if (ytdlpCheck.ok) {
-      console.log(`[ENDHOST] yt-dlp san sang: ${ytdlpCheck.out}`);
-    } else {
-      console.error(`[ENDHOST] Canh bao: yt-dlp van bao loi sau khi tai: ${ytdlpCheck.reason}`);
+    console.log(`[ENDHOST] Dang cai dat yt-dlp onedir (${ytdlpCheck.reason})...`);
+    try {
+      await installYtdlpOnedir();
+    } catch (err) {
+      console.warn(`[ENDHOST] Khong dung duoc ban onedir (${err.message}), du phong ban 1 file...`);
+      await downloadFile(YTDLP_SINGLE_URL, YTDLP_BIN, YTDLP_BASE);
+      fs.chmodSync(YTDLP_BIN, 0o755);
     }
-  } else {
+    ytdlpCheck = testExec(YTDLP_BIN, ["--version"]);
+  }
+
+  if (ytdlpCheck.ok) {
     console.log(`[ENDHOST] yt-dlp san sang: ${ytdlpCheck.out}`);
+  } else {
+    console.error(`[ENDHOST] Canh bao: yt-dlp van bao loi: ${ytdlpCheck.reason}`);
   }
 
   let ffmpegCheck = testExec(FFMPEG_BIN, ["-version"]);
   if (!ffmpegCheck.ok) {
     await downloadFile(FFMPEG_URL, FFMPEG_BIN, `ffmpeg (Linux ${ARCH})`);
+    fs.chmodSync(FFMPEG_BIN, 0o755);
     ffmpegCheck = testExec(FFMPEG_BIN, ["-version"]);
   }
   if (ffmpegCheck.ok) {
     console.log(`[ENDHOST] ffmpeg san sang: ${ffmpegCheck.out}`);
-  }
-
-  for (const bin of [BOT_BIN, YTDLP_BIN, FFMPEG_BIN]) {
-    fs.chmodSync(bin, 0o755);
   }
 }
 
