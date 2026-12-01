@@ -100,7 +100,8 @@ pub async fn spawn_watcher_if_enabled(
             }
 
             if info.playing == PlayMode::Play && info.loops != LoopState::Infinite {
-                let remaining = total_dur.saturating_sub(info.position);
+                let effective_pos = meta.start_offset + info.position;
+                let remaining = total_dur.saturating_sub(effective_pos);
 
                 // 1. Nếu Autoplay đang bật và hàng đợi chỉ còn bài hiện tại -> nạp sẵn bài liên quan trước 22 giây
                 if queue_snapshot.len() == 1
@@ -174,7 +175,7 @@ pub async fn spawn_watcher_if_enabled(
                         .get_info()
                         .await
                         .ok()
-                        .map(|ci| total_dur.saturating_sub(ci.position))
+                        .map(|ci| total_dur.saturating_sub(meta.start_offset + ci.position))
                         .unwrap_or(remaining);
                     let fade_ms = actual_remaining
                         .as_millis()

@@ -271,6 +271,7 @@ pub async fn enqueue_next_autoplay_track(
         source_url: candidate.url.clone(),
         thumbnail: candidate.thumbnail.clone(),
         duration: candidate.duration,
+        start_offset: Duration::ZERO,
         is_live: false,
         requester: "Autoplay".to_string(),
         source_label: Some("Autoplay  •  YouTube Music".to_string()),

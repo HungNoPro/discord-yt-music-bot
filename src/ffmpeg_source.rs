@@ -10,6 +10,7 @@ use tokio::process::Command as TokioCommand;
 /// Dùng cho SoundCloud (vốn phát HLS multi-frame ADTS AAC mà Symphonia 0.5 không giải mã trực tiếp được).
 pub struct FfmpegYtdlSource {
     query: String,
+    start_at: Option<Duration>,
     stream_url: Option<String>,
     metadata: Option<AuxMetadata>,
 }
@@ -18,6 +19,17 @@ impl FfmpegYtdlSource {
     pub fn new(query: impl Into<String>) -> Self {
         Self {
             query: query.into(),
+            start_at: None,
+            stream_url: None,
+            metadata: None,
+        }
+    }
+
+    /// Tạo nguồn `ffmpeg` tua thẳng tới mốc `start_at` (dùng làm fallback khi stream gốc không hỗ trợ seek).
+    pub fn new_at(query: impl Into<String>, start_at: Duration) -> Self {
+        Self {
+            query: query.into(),
+            start_at: Some(start_at),
             stream_url: None,
             metadata: None,
         }
@@ -132,25 +144,31 @@ impl Compose for FfmpegYtdlSource {
     ) -> Result<AudioStream<Box<dyn MediaSource>>, AudioStreamError> {
         let (stream_url, _) = self.resolve().await?;
 
+        let mut args: Vec<String> = vec!["-hide_banner".into(), "-loglevel".into(), "error".into()];
+        if let Some(offset) = self.start_at {
+            if !offset.is_zero() {
+                args.push("-ss".into());
+                args.push(format!("{:.3}", offset.as_secs_f64()));
+            }
+        }
+        args.extend([
+            "-i".into(),
+            stream_url,
+            "-f".into(),
+            "ogg".into(),
+            "-c:a".into(),
+            "libopus".into(),
+            "-b:a".into(),
+            "128k".into(),
+            "-ar".into(),
+            "48000".into(),
+            "-ac".into(),
+            "2".into(),
+            "pipe:1".into(),
+        ]);
+
         let child = StdCommand::new("ffmpeg")
-            .args([
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-i",
-                &stream_url,
-                "-f",
-                "ogg",
-                "-c:a",
-                "libopus",
-                "-b:a",
-                "128k",
-                "-ar",
-                "48000",
-                "-ac",
-                "2",
-                "pipe:1",
-            ])
+            .args(&args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

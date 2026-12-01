@@ -2,10 +2,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use poise::serenity_prelude as serenity;
-use songbird::tracks::PlayMode;
+use songbird::input::Input;
+use songbird::tracks::{PlayMode, Track};
 use songbird::Songbird;
 use tracing::{info, warn};
 
+use crate::ffmpeg_source::FfmpegYtdlSource;
 use crate::state::{GuildSessionRegistry, TrackMeta};
 
 #[derive(Debug, Clone)]
@@ -217,7 +219,7 @@ pub async fn spawn_watcher_if_enabled(
             }
 
             if info.playing == PlayMode::Play {
-                let pos = info.position;
+                let pos = meta.start_offset + info.position;
                 for (idx, seg) in segments.iter().enumerate() {
                     if skipped[idx] {
                         continue;
@@ -259,10 +261,28 @@ pub async fn spawn_watcher_if_enabled(
                                 }
                                 Err(err) => {
                                     warn!(
-                                        "SponsorBlock: tua tới {:.1}s không thành công (stream không hỗ trợ seek): {:?}",
-                                        seg.end.as_secs_f64(),
-                                        err
+                                        "SponsorBlock: stream gốc không hỗ trợ seek ({:?}) -> tự động nhảy tới {:.1}s bằng ffmpeg -ss!",
+                                        err,
+                                        seg.end.as_secs_f64()
                                     );
+                                    let mut new_meta = (*meta).clone();
+                                    new_meta.start_offset = seg.end;
+                                    let new_input: Input =
+                                        FfmpegYtdlSource::new_at(meta.source_url.clone(), seg.end)
+                                            .into();
+                                    let new_track = Track::new_with_data(new_input, Arc::new(new_meta))
+                                        .volume(info.volume);
+                                    let mut call = cl.lock().await;
+                                    call.enqueue_with_preload(new_track, None);
+                                    call.queue().modify_queue(|q| {
+                                        if q.len() >= 2 {
+                                            if let Some(last) = q.pop_back() {
+                                                q.insert(1, last);
+                                            }
+                                        }
+                                    });
+                                    let _ = call.queue().skip();
+                                    return;
                                 }
                             }
                             break;

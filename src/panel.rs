@@ -125,7 +125,7 @@ pub async fn build_live_panel_embed(
         .as_ref()
         .map(|i| i.loops == LoopState::Infinite)
         .unwrap_or(false);
-    let live_position = info.as_ref().map(|i| i.position);
+    let live_position = info.as_ref().map(|i| meta.start_offset + i.position);
     let vol_percent = (guild_volumes.get(guild_id).await * 100.0).round() as u32;
 
     let session = sessions.get(guild_id).await;
@@ -397,8 +397,9 @@ pub async fn spawn_lyric_sync_if_enabled(
                     }
 
                     if info.playing == PlayMode::Play {
+                        let effective_pos = meta.start_offset + info.position;
                         let (idx, rendered) =
-                            lyrics::render_synced_window(&lrc_lines, info.position);
+                            lyrics::render_synced_window(&lrc_lines, effective_pos);
                         let changed = !first_rendered || idx != last_idx;
 
                         if changed && last_edit.elapsed() >= Duration::from_millis(2200) {
@@ -406,7 +407,7 @@ pub async fn spawn_lyric_sync_if_enabled(
                             last_idx = idx;
                             last_edit = Instant::now();
                             task_sessions
-                                .set_lyric_state(guild_id, Some(rendered), Some(info.position))
+                                .set_lyric_state(guild_id, Some(rendered), Some(effective_pos))
                                 .await;
                             sync_panel_and_status(
                                 &http,
