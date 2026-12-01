@@ -4,7 +4,7 @@ use std::time::Duration;
 use poise::serenity_prelude as serenity;
 use songbird::tracks::PlayMode;
 use songbird::Songbird;
-use tracing::{debug, info};
+use tracing::{info, warn};
 
 use crate::state::{GuildSessionRegistry, TrackMeta};
 
@@ -163,11 +163,24 @@ pub async fn spawn_watcher_if_enabled(
             return;
         }
 
+        let seg_summary = segments
+            .iter()
+            .map(|s| {
+                format!(
+                    "{:.1}s-{:.1}s({})",
+                    s.start.as_secs_f64(),
+                    s.end.as_secs_f64(),
+                    s.category
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
         info!(
-            "SponsorBlock: tìm thấy {} đoạn không phải nhạc cho video {} ({})",
+            "SponsorBlock: tìm thấy {} đoạn cho {} ({}): [{}]",
             segments.len(),
             video_id,
-            meta.title
+            meta.title,
+            seg_summary
         );
 
         let mut skipped = vec![false; segments.len()];
@@ -216,7 +229,7 @@ pub async fn spawn_watcher_if_enabled(
                         // Kiểm tra nếu đây là đoạn outro sát cuối bài -> chuyển thẳng sang bài tiếp theo!
                         let total_dur = seg.video_duration.or(meta.duration);
                         let is_outro = total_dur
-                            .map(|d| seg.end + Duration::from_millis(2500) >= d)
+                            .map(|d| seg.end + Duration::from_secs(3) >= d)
                             .unwrap_or(false);
 
                         if is_outro {
@@ -237,8 +250,20 @@ pub async fn spawn_watcher_if_enabled(
                                 seg.end.as_secs_f64(),
                                 meta.title
                             );
-                            if let Err(err) = handle.seek(seg.end).result() {
-                                debug!("SponsorBlock seek không thành công: {:?}", err);
+                            match handle.seek_async(seg.end).await {
+                                Ok(actual) => {
+                                    info!(
+                                        "SponsorBlock: đã tua thành công tới {:.1}s.",
+                                        actual.as_secs_f64()
+                                    );
+                                }
+                                Err(err) => {
+                                    warn!(
+                                        "SponsorBlock: tua tới {:.1}s không thành công (stream không hỗ trợ seek): {:?}",
+                                        seg.end.as_secs_f64(),
+                                        err
+                                    );
+                                }
                             }
                             break;
                         }
