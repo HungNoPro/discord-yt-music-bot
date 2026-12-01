@@ -173,13 +173,20 @@ function writeYtdlpConfig() {
     "--no-check-certificates",
     "--socket-timeout 10",
   ];
-  const activeCookies = resolveNetscapeCookies();
-  if (activeCookies) {
-    lines.push(`--cookies ${activeCookies}`);
-    console.log("[ENDHOST] Da kich hoat cookies.txt cho yt-dlp (vuot chan YouTube Datacenter).");
+
+  // Mặc định dùng client android_vr + tv_embedded (KHÔNG cần cookie, tránh bị Google hủy cookie do lệch IP VN <-> Datacenter).
+  // Chỉ dùng cookies.txt nếu anh chủ động bật USE_COOKIES=1 trong .env.
+  if (process.env.USE_COOKIES === "1") {
+    const activeCookies = resolveNetscapeCookies();
+    if (activeCookies) {
+      lines.push(`--cookies ${activeCookies}`);
+      console.log("[ENDHOST] Da kich hoat cookies.txt cho yt-dlp (USE_COOKIES=1).");
+    }
   } else {
-    console.log("[ENDHOST] Chua co cookies.txt — neu YouTube bao 'Sign in to confirm you're not a bot', hay upload cookies.txt vao thu muc goc roi Restart.");
+    lines.push("--extractor-args youtube:player_client=android_vr,tv_embedded,web");
+    console.log("[ENDHOST] Che do vuot chan khong can cookie (player_client=android_vr,tv_embedded).");
   }
+
   fs.writeFileSync(path.join(CONFIG_DIR, "config"), lines.join("\n") + "\n", "utf8");
 }
 
