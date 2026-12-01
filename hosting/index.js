@@ -1,5 +1,6 @@
 // Bộ khởi động bot Rust trên hosting Node.js 24 (ENDHOST / Pterodactyl Linux x64 & ARM64)
-// Tự nhận diện kiến trúc CPU (x64 / arm64) & distro (Alpine musl / Debian glibc) — không cần npm install.
+// Tự nhận diện kiến trúc CPU (x64 / arm64), distro (Alpine musl / glibc),
+// tự kích hoạt Node.js làm JS runtime cho yt-dlp và tự nạp cookies.txt nếu có.
 
 const fs = require("node:fs");
 const path = require("node:path");
@@ -14,6 +15,8 @@ const IS_ALPINE = fs.existsSync("/etc/alpine-release");
 
 const BIN_DIR = path.join(__dirname, "bin", ARCH);
 const TMP_DIR = path.join(__dirname, "tmp");
+const CONFIG_DIR = path.join(__dirname, ".config", "yt-dlp");
+const COOKIES_FILE = path.join(__dirname, "cookies.txt");
 const BOT_BIN = path.join(BIN_DIR, "discord-yt-music-bot");
 const YTDLP_BIN = path.join(BIN_DIR, "yt-dlp");
 const FFMPEG_BIN = path.join(BIN_DIR, "ffmpeg");
@@ -37,6 +40,7 @@ const RUN_ENV = {
   TMPDIR: TMP_DIR,
   TEMP: TMP_DIR,
   TMP: TMP_DIR,
+  XDG_CONFIG_HOME: path.join(__dirname, ".config"),
 };
 
 function isValidElf(filePath) {
@@ -79,6 +83,20 @@ async function downloadFile(url, dest, label) {
   console.log(`[ENDHOST] Da tai xong ${label} (${sizeMb} MB).`);
 }
 
+function writeYtdlpConfig() {
+  fs.mkdirSync(CONFIG_DIR, { recursive: true });
+  const lines = [
+    `--js-runtimes node:${process.execPath}`,
+  ];
+  if (fs.existsSync(COOKIES_FILE) && fs.statSync(COOKIES_FILE).size > 20) {
+    lines.push(`--cookies ${COOKIES_FILE}`);
+    console.log("[ENDHOST] Da kich hoat cookies.txt cho yt-dlp (vuot chan YouTube Datacenter).");
+  } else {
+    console.log("[ENDHOST] Chua co cookies.txt — neu YouTube bao 'Sign in to confirm you're not a bot', hay upload cookies.txt vao thu muc goc roi Restart.");
+  }
+  fs.writeFileSync(path.join(CONFIG_DIR, "config"), lines.join("\n") + "\n", "utf8");
+}
+
 async function ensureBinaries() {
   fs.mkdirSync(BIN_DIR, { recursive: true });
   fs.mkdirSync(TMP_DIR, { recursive: true });
@@ -118,7 +136,7 @@ async function ensureBinaries() {
 
 async function main() {
   console.log(
-    `[ENDHOST] He thong: ${process.platform} / ${ARCH} (${IS_ALPINE ? "Alpine musl" : "glibc"})`
+    `[ENDHOST] He thong: ${process.platform} / ${ARCH} (${IS_ALPINE ? "Alpine musl" : "glibc"}) | Node ${process.version}`
   );
 
   if (!fs.existsSync(path.join(__dirname, ".env")) && !process.env.DISCORD_TOKEN) {
@@ -129,6 +147,7 @@ async function main() {
   }
 
   await ensureBinaries();
+  writeYtdlpConfig();
 
   console.log("[ENDHOST] Dang khoi chay Discord Music Bot...");
   const child = spawn(BOT_BIN, [], {
