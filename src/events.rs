@@ -119,6 +119,7 @@ pub struct TrackPlayNotifier {
 impl VoiceEventHandler for TrackPlayNotifier {
     async fn act(&self, ctx: &EventContext<'_>) -> Option<Event> {
         self.idle_timers.cancel(self.guild_id).await;
+        self.sessions.reset_cookie_errors(self.guild_id).await;
         let vol = self.guild_volumes.get(self.guild_id).await;
         let mut is_crossfade_incoming = false;
 
@@ -220,21 +221,84 @@ impl VoiceEventHandler for TrackPauseNotifier {
 }
 
 /// Ghi log nếu gặp lỗi giải mã hoặc stream âm thanh.
+/// Nếu phát hiện lỗi cookie YouTube 2 lần liên tiếp -> tự dừng nhạc, rời kênh và gọi chủ bot cứu!
 pub struct TrackErrorNotifier {
     pub guild_id: serenity::GuildId,
+    pub http: Arc<serenity::Http>,
+    pub manager: Arc<Songbird>,
+    pub idle_timers: IdleTimerRegistry,
+    pub sessions: GuildSessionRegistry,
+    pub owner_id: Option<serenity::UserId>,
+}
+
+fn is_cookie_error(err_debug: &str) -> bool {
+    let lower = err_debug.to_lowercase();
+    lower.contains("cookies are no longer valid")
+        || lower.contains("sign in to confirm")
+        || lower.contains("confirm you're not a bot")
+        || lower.contains("confirm you’re not a bot")
+        || lower.contains("cookies file must be")
+        || lower.contains("--cookies")
 }
 
 #[serenity::async_trait]
 impl VoiceEventHandler for TrackErrorNotifier {
     async fn act(&self, ctx: &EventContext<'_>) -> Option<Event> {
         if let EventContext::Track(track_list) = ctx {
+            let mut saw_cookie_err = false;
             for (state, handle) in *track_list {
+                let err_str = format!("{:?}", state.playing);
                 warn!(
-                    "Lỗi phát track {:?} tại guild {}: {:?}",
+                    "Lỗi phát track {:?} tại guild {}: {}",
                     handle.uuid(),
                     self.guild_id,
-                    state.playing
+                    err_str
                 );
+                if is_cookie_error(&err_str) {
+                    saw_cookie_err = true;
+                }
+            }
+
+            if saw_cookie_err {
+                let count = self.sessions.increment_cookie_errors(self.guild_id).await;
+                if count >= 2 {
+                    warn!(
+                        "Lỗi cookie YouTube {} lần liên tiếp tại guild {} -> tự động dừng nhạc và gọi chủ bot!",
+                        count, self.guild_id
+                    );
+                    self.idle_timers.cancel(self.guild_id).await;
+                    let text_channel_id = self
+                        .sessions
+                        .get(self.guild_id)
+                        .await
+                        .map(|s| s.text_channel_id);
+
+                    if let Some(call_lock) = self.manager.get(self.guild_id) {
+                        let mut call = call_lock.lock().await;
+                        call.queue().stop();
+                        call.stop();
+                    }
+
+                    panel::close_session_panel(
+                        &self.http,
+                        self.guild_id,
+                        &self.sessions,
+                        "Em bị lỗi cookie YouTube 2 lần liên tiếp nên tạm dừng phát nhạc rồi ạ...",
+                    )
+                    .await;
+                    let _ = self.manager.leave(self.guild_id).await;
+
+                    if let Some(chan_id) = text_channel_id {
+                        let owner_ping = match self.owner_id {
+                            Some(oid) => format!("<@{}>", oid.get()),
+                            None => "@chủbot".to_string(),
+                        };
+                        let msg = format!("em bị lỗi cookie rồi, {owner_ping} cíu emmm");
+                        let _ = chan_id
+                            .send_message(&self.http, serenity::CreateMessage::new().content(msg))
+                            .await;
+                    }
+                }
             }
         }
         None

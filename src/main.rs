@@ -314,12 +314,33 @@ async fn main() {
 
                 let settings = SettingsStore::load_default();
 
+                // Tự động lấy ID chủ bot từ Discord Application Info (hoặc biến môi trường BOT_OWNER_ID nếu có)
+                let owner_id = env::var("BOT_OWNER_ID")
+                    .ok()
+                    .and_then(|v| v.trim().parse::<u64>().ok())
+                    .map(serenity::UserId::new)
+                    .or_else(|| None);
+                let owner_id = match owner_id {
+                    Some(id) => Some(id),
+                    None => match ctx.http.get_current_application_info().await {
+                        Ok(app_info) => app_info
+                            .owner
+                            .map(|u| u.id)
+                            .or_else(|| app_info.team.map(|t| t.owner_user_id)),
+                        Err(_) => None,
+                    },
+                };
+                if let Some(oid) = owner_id {
+                    info!("👑 Đã nhận diện chủ bot: <@{}>", oid.get());
+                }
+
                 Ok(Data {
                     http_client: reqwest::Client::new(),
                     idle_timers: IdleTimerRegistry::new(),
                     guild_volumes: GuildVolumeRegistry::new(settings.clone()),
                     sessions: GuildSessionRegistry::new(settings),
                     idle_timeout: Duration::from_secs(idle_timeout_secs),
+                    owner_id,
                 })
             })
         })

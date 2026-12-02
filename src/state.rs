@@ -103,6 +103,7 @@ pub struct GuildSession {
     pub autoplay_enabled: bool,
     pub crossfade_secs: u64,
     pub fading_track_uuid: Option<String>,
+    pub consecutive_cookie_errors: u32,
     pub recent_history: VecDeque<RecentTrack>,
     pub current_lyric_block: Option<String>,
     pub current_position: Option<Duration>,
@@ -208,6 +209,7 @@ impl GuildSessionRegistry {
                 autoplay_enabled,
                 crossfade_secs,
                 fading_track_uuid,
+                consecutive_cookie_errors: 0,
                 recent_history,
                 current_lyric_block: lyric_block,
                 current_position: pos,
@@ -374,6 +376,23 @@ impl GuildSessionRegistry {
         }
     }
 
+    pub async fn increment_cookie_errors(&self, guild_id: serenity::GuildId) -> u32 {
+        let mut map = self.sessions.lock().await;
+        if let Some(session) = map.get_mut(&guild_id) {
+            session.consecutive_cookie_errors = session.consecutive_cookie_errors.saturating_add(1);
+            session.consecutive_cookie_errors
+        } else {
+            0
+        }
+    }
+
+    pub async fn reset_cookie_errors(&self, guild_id: serenity::GuildId) {
+        let mut map = self.sessions.lock().await;
+        if let Some(session) = map.get_mut(&guild_id) {
+            session.consecutive_cookie_errors = 0;
+        }
+    }
+
     pub async fn remove(&self, guild_id: serenity::GuildId) -> Option<GuildSession> {
         self.stop_lyric_task(guild_id).await;
         self.stop_sponsorblock_task(guild_id).await;
@@ -451,6 +470,7 @@ pub struct Data {
     pub guild_volumes: GuildVolumeRegistry,
     pub sessions: GuildSessionRegistry,
     pub idle_timeout: Duration,
+    pub owner_id: Option<serenity::UserId>,
 }
 
 pub fn format_duration(duration: Option<Duration>) -> String {

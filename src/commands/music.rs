@@ -578,7 +578,7 @@ async fn ensure_voice_connection(
             Event::Track(TrackEvent::Pause),
             TrackPauseNotifier {
                 guild_id,
-                http,
+                http: Arc::clone(&http),
                 manager: Arc::clone(&manager),
                 guild_volumes: ctx.data().guild_volumes.clone(),
                 sessions: ctx.data().sessions.clone(),
@@ -586,7 +586,14 @@ async fn ensure_voice_connection(
         );
         call.add_global_event(
             Event::Track(TrackEvent::Error),
-            TrackErrorNotifier { guild_id },
+            TrackErrorNotifier {
+                guild_id,
+                http,
+                manager: Arc::clone(&manager),
+                idle_timers: ctx.data().idle_timers.clone(),
+                sessions: ctx.data().sessions.clone(),
+                owner_id: ctx.data().owner_id,
+            },
         );
     }
 
