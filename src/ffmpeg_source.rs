@@ -144,7 +144,16 @@ impl Compose for FfmpegYtdlSource {
     ) -> Result<AudioStream<Box<dyn MediaSource>>, AudioStreamError> {
         let (stream_url, _) = self.resolve().await?;
 
-        let mut args: Vec<String> = vec!["-hide_banner".into(), "-loglevel".into(), "error".into()];
+        let mut args: Vec<String> = vec![
+            "-nostdin".into(),
+            "-hide_banner".into(),
+            "-loglevel".into(),
+            "error".into(),
+            "-threads".into(),
+            "1".into(),
+            "-filter_threads".into(),
+            "1".into(),
+        ];
         if let Some(offset) = self.start_at {
             if !offset.is_zero() {
                 args.push("-ss".into());
@@ -154,10 +163,17 @@ impl Compose for FfmpegYtdlSource {
         args.extend([
             "-i".into(),
             stream_url,
+            "-vn".into(),
             "-f".into(),
             "ogg".into(),
             "-c:a".into(),
             "libopus".into(),
+            "-compression_level".into(),
+            "2".into(),
+            "-frame_duration".into(),
+            "20".into(),
+            "-application".into(),
+            "audio".into(),
             "-b:a".into(),
             "128k".into(),
             "-ar".into(),

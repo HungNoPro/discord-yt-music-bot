@@ -421,7 +421,12 @@ pub async fn spawn_lyric_sync_if_enabled(
                         }
                     }
 
-                    tokio::time::sleep(Duration::from_millis(900)).await;
+                    let sleep_ms = if info.playing == PlayMode::Play {
+                        900
+                    } else {
+                        1800
+                    };
+                    tokio::time::sleep(Duration::from_millis(sleep_ms)).await;
                 }
             }
         }

@@ -289,9 +289,32 @@ pub async fn spawn_watcher_if_enabled(
                         }
                     }
                 }
+
+                // Nếu đã xử lý hết toàn bộ đoạn SponsorBlock -> dừng watcher luôn để tiết kiệm CPU
+                if skipped.iter().all(|&done| done) {
+                    break;
+                }
+
+                // Ngủ thông minh: nếu còn cách đoạn cần bỏ qua > 3 giây thì giảm tần suất kiểm tra
+                let next_sleep = segments
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| !skipped[*i])
+                    .filter_map(|(_, seg)| seg.start.checked_sub(pos))
+                    .min()
+                    .map(|dist| {
+                        if dist > Duration::from_secs(4) {
+                            1200
+                        } else {
+                            400
+                        }
+                    })
+                    .unwrap_or(1000);
+                tokio::time::sleep(Duration::from_millis(next_sleep)).await;
+                continue;
             }
 
-            tokio::time::sleep(Duration::from_millis(400)).await;
+            tokio::time::sleep(Duration::from_millis(1000)).await;
         }
     });
 

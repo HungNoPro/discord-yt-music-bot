@@ -46,6 +46,10 @@ const RUN_ENV = {
   TEMP: TMP_DIR,
   TMP: TMP_DIR,
   XDG_CONFIG_HOME: path.join(__dirname, ".config"),
+  TOKIO_WORKER_THREADS: process.env.TOKIO_WORKER_THREADS || "2",
+  RAYON_NUM_THREADS: "1",
+  OMP_NUM_THREADS: "1",
+  NODE_OPTIONS: "--v8-pool-size=1",
 };
 
 function isValidElf(filePath) {
@@ -168,10 +172,17 @@ function resolveNetscapeCookies() {
 
 function writeYtdlpConfig() {
   fs.mkdirSync(CONFIG_DIR, { recursive: true });
+  const cacheDir = path.join(TMP_DIR, "yt-dlp-cache");
+  fs.mkdirSync(cacheDir, { recursive: true });
   const lines = [
     `--js-runtimes node:${process.execPath}`,
+    `--cache-dir ${cacheDir}`,
+    "--no-update",
     "--no-check-certificates",
     "--socket-timeout 10",
+    "--retries 2",
+    "--concurrent-fragments 1",
+    "-S acodec:opus",
   ];
 
   const activeCookies = resolveNetscapeCookies();
