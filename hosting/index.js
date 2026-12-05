@@ -1,7 +1,6 @@
 // Bộ khởi động bot Rust trên hosting Node.js 24 (ENDHOST / Pterodactyl Linux x64 & ARM64)
-// Tự nhận diện CPU (x64 / arm64), distro (Alpine musl / glibc),
-// dùng yt-dlp bản onedir giải nén sẵn (chuyển bài nhanh gấp 3-5 lần),
-// kích hoạt Node.js làm JS runtime và tự chuyển cookies.txt JSON -> Netscape.
+// Dùng QuickJS (~2.4 MB, ~10 MB RAM) làm JS runtime cho yt-dlp thay cho Node.js V8 nặng nề
+// giúp không bị vọt CPU/RAM & không bị host ngắt container khi lấy link nhạc YouTube!
 
 const fs = require("node:fs");
 const path = require("node:path");
@@ -24,6 +23,7 @@ const YTDLP_BIN = path.join(BIN_DIR, "yt-dlp");
 const YTDLP_DIR = path.join(BIN_DIR, "yt-dlp-onedir");
 const YTDLP_MARKER = path.join(YTDLP_DIR, ".ready");
 const FFMPEG_BIN = path.join(BIN_DIR, "ffmpeg");
+const QJS_BIN = path.join(BIN_DIR, "qjs");
 
 const BOT_URL = IS_ARM64
   ? `https://github.com/${REPO}/releases/latest/download/discord-yt-music-bot-linux-arm64`
@@ -39,6 +39,10 @@ const FFMPEG_URL = IS_ARM64
   ? "https://github.com/eugeneware/ffmpeg-static/releases/latest/download/ffmpeg-linux-arm64"
   : "https://github.com/eugeneware/ffmpeg-static/releases/latest/download/ffmpeg-linux-x64";
 
+const QJS_URL = IS_ARM64
+  ? "https://github.com/quickjs-ng/quickjs/releases/latest/download/qjs-linux-aarch64"
+  : "https://github.com/quickjs-ng/quickjs/releases/latest/download/qjs-linux-x86_64";
+
 const RUN_ENV = {
   ...process.env,
   PATH: `${BIN_DIR}:${process.env.PATH || ""}`,
@@ -46,6 +50,7 @@ const RUN_ENV = {
   TEMP: TMP_DIR,
   TMP: TMP_DIR,
   XDG_CONFIG_HOME: path.join(__dirname, ".config"),
+  NODE_OPTIONS: "--v8-pool-size=1 --max-old-space-size=128",
 };
 
 function isValidElf(filePath) {
@@ -107,7 +112,6 @@ async function installYtdlpOnedir() {
     throw new Error(`unzip that bai: ${(unzip.stderr || unzip.error?.message || "").trim()}`);
   }
 
-  // Tìm file thực thi chính bên trong thư mục vừa giải nén
   const candidates = [
     path.join(YTDLP_DIR, YTDLP_BASE),
     path.join(YTDLP_DIR, "yt-dlp"),
@@ -166,12 +170,21 @@ function resolveNetscapeCookies() {
   return COOKIES_FILE;
 }
 
-function writeYtdlpConfig() {
+function writeYtdlpConfig(useQuickJs) {
   fs.mkdirSync(CONFIG_DIR, { recursive: true });
   const cacheDir = path.join(TMP_DIR, "yt-dlp-cache");
   fs.mkdirSync(cacheDir, { recursive: true });
+
+  const jsRuntimeLine = useQuickJs
+    ? `--js-runtimes quickjs:${QJS_BIN}`
+    : `--js-runtimes node:${process.execPath}`;
+
+  console.log(
+    `[ENDHOST] JS runtime cho yt-dlp: ${useQuickJs ? "QuickJS (sieu nhe CPU/RAM)" : "Node.js (du phong)"}`
+  );
+
   const lines = [
-    `--js-runtimes node:${process.execPath}`,
+    jsRuntimeLine,
     `--cache-dir ${cacheDir}`,
     "--no-update",
     "--no-check-certificates",
@@ -201,7 +214,6 @@ async function ensureBinaries() {
     fs.chmodSync(BOT_BIN, 0o755);
   }
 
-  // Nâng cấp sang yt-dlp bản onedir giải nén sẵn để chuyển bài nhanh gấp 3-5 lần
   let ytdlpCheck = fs.existsSync(YTDLP_MARKER)
     ? testExec(YTDLP_BIN, ["--version"])
     : { ok: false, reason: "nang cap sang ban nhanh onedir" };
@@ -233,6 +245,23 @@ async function ensureBinaries() {
   if (ffmpegCheck.ok) {
     console.log(`[ENDHOST] ffmpeg san sang: ${ffmpegCheck.out}`);
   }
+
+  // Tải QuickJS (~2.4 MB) làm JS runtime siêu nhẹ cho yt-dlp thay thế Node.js V8
+  let qjsCheck = testExec(QJS_BIN, ["-e", "1"]);
+  if (!qjsCheck.ok) {
+    try {
+      await downloadFile(QJS_URL, QJS_BIN, `QuickJS (Linux ${ARCH})`);
+      fs.chmodSync(QJS_BIN, 0o755);
+      qjsCheck = testExec(QJS_BIN, ["-e", "1"]);
+    } catch (err) {
+      console.warn(`[ENDHOST] Khong tai duoc QuickJS (${err.message}), dung Node.js du phong.`);
+    }
+  }
+  if (qjsCheck.ok) {
+    console.log("[ENDHOST] QuickJS san sang (tiet kiem toi da CPU/RAM khi giai ma YouTube).");
+  }
+
+  return qjsCheck.ok;
 }
 
 async function main() {
@@ -247,8 +276,8 @@ async function main() {
     process.exit(1);
   }
 
-  await ensureBinaries();
-  writeYtdlpConfig();
+  const useQuickJs = await ensureBinaries();
+  writeYtdlpConfig(useQuickJs);
 
   console.log("[ENDHOST] Dang khoi chay Discord Music Bot...");
   const child = spawn(BOT_BIN, [], {
