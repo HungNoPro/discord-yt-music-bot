@@ -104,6 +104,7 @@ pub struct GuildSession {
     pub crossfade_secs: u64,
     pub fading_track_uuid: Option<String>,
     pub consecutive_cookie_errors: u32,
+    pub last_track_errored: bool,
     pub recent_history: VecDeque<RecentTrack>,
     pub current_lyric_block: Option<String>,
     pub current_position: Option<Duration>,
@@ -210,6 +211,7 @@ impl GuildSessionRegistry {
                 crossfade_secs,
                 fading_track_uuid,
                 consecutive_cookie_errors: 0,
+                last_track_errored: false,
                 recent_history,
                 current_lyric_block: lyric_block,
                 current_position: pos,
@@ -390,7 +392,22 @@ impl GuildSessionRegistry {
         let mut map = self.sessions.lock().await;
         if let Some(session) = map.get_mut(&guild_id) {
             session.consecutive_cookie_errors = 0;
+            session.last_track_errored = false;
         }
+    }
+
+    pub async fn mark_track_errored(&self, guild_id: serenity::GuildId) {
+        let mut map = self.sessions.lock().await;
+        if let Some(session) = map.get_mut(&guild_id) {
+            session.last_track_errored = true;
+        }
+    }
+
+    pub async fn was_last_track_errored(&self, guild_id: serenity::GuildId) -> bool {
+        let map = self.sessions.lock().await;
+        map.get(&guild_id)
+            .map(|s| s.last_track_errored)
+            .unwrap_or(false)
     }
 
     pub async fn remove(&self, guild_id: serenity::GuildId) -> Option<GuildSession> {

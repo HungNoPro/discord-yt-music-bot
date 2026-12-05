@@ -75,7 +75,7 @@ fn collect_radio_candidates(val: &serde_json::Value, out: &mut Vec<AutoplayCandi
 
                             out.push(AutoplayCandidate {
                                 video_id: vid.to_string(),
-                                url: format!("https://music.youtube.com/watch?v={vid}"),
+                                url: format!("https://www.youtube.com/watch?v={vid}"),
                                 title,
                                 artist,
                                 duration,

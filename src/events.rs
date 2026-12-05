@@ -41,15 +41,17 @@ impl VoiceEventHandler for TrackEndNotifier {
             return None;
         }
 
-        // Nếu Autoplay đang bật -> tự tìm và phát bài liên quan dựa trên vài bài vừa nghe!
-        if autoplay::enqueue_next_autoplay_track(
-            &self.http_client,
-            self.guild_id,
-            &self.manager,
-            &self.sessions,
-            &self.guild_volumes,
-        )
-        .await
+        // Nếu bài vừa kết thúc bị lỗi phát -> tuyệt đối KHÔNG gọi Autoplay (tránh vòng lặp lỗi vô tận ăn full CPU!)
+        let last_errored = self.sessions.was_last_track_errored(self.guild_id).await;
+        if !last_errored
+            && autoplay::enqueue_next_autoplay_track(
+                &self.http_client,
+                self.guild_id,
+                &self.manager,
+                &self.sessions,
+                &self.guild_volumes,
+            )
+            .await
         {
             self.idle_timers.cancel(self.guild_id).await;
             return None;
@@ -245,6 +247,7 @@ fn is_cookie_error(err_debug: &str) -> bool {
 impl VoiceEventHandler for TrackErrorNotifier {
     async fn act(&self, ctx: &EventContext<'_>) -> Option<Event> {
         if let EventContext::Track(track_list) = ctx {
+            self.sessions.mark_track_errored(self.guild_id).await;
             let mut saw_cookie_err = false;
             for (state, handle) in *track_list {
                 let err_str = format!("{:?}", state.playing);

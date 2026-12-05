@@ -169,7 +169,7 @@ function resolveNetscapeCookies() {
 function writeYtdlpConfig() {
   fs.mkdirSync(CONFIG_DIR, { recursive: true });
   const lines = [
-    "--no-js-runtimes",
+    `--js-runtimes node:${process.execPath}`,
     "--no-check-certificates",
     "--socket-timeout 10",
   ];
@@ -177,7 +177,7 @@ function writeYtdlpConfig() {
   const activeCookies = resolveNetscapeCookies();
   if (activeCookies) {
     lines.push(`--cookies ${activeCookies}`);
-    console.log("[ENDHOST] Da kich hoat cookies.txt cho yt-dlp (che do khong chay Node JS runtime - sieu nhe RAM/CPU).");
+    console.log("[ENDHOST] Da kich hoat cookies.txt + Node.js JS runtime cho yt-dlp.");
   } else {
     console.log("[ENDHOST] Chua co cookies.txt — hay upload cookies.txt vao thu muc goc roi Restart neu YouTube yeu cau.");
   }

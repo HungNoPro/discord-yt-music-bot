@@ -670,7 +670,7 @@ fn find_first_ytm_track(val: &serde_json::Value) -> Option<YtmTrackInfo> {
                             .map(ToOwned::to_owned);
 
                         return Some(YtmTrackInfo {
-                            url: format!("https://music.youtube.com/watch?v={vid}"),
+                            url: format!("https://www.youtube.com/watch?v={vid}"),
                             title,
                             artist,
                             duration,
@@ -920,20 +920,27 @@ struct PlaylistEntry {
 }
 
 /// Trích xuất tối đa MAX_PLAYLIST_TRACKS bài hát (kèm tên & thời lượng) từ Playlist YouTube/Mix hoặc SoundCloud Set.
+/// Dùng `--no-js-runtimes` + timeout 15s để đọc siêu nhanh (1–2s), không bao giờ bị treo Node.js V8 trên hosting!
 async fn extract_playlist_entries(playlist_url: &str) -> Result<Vec<PlaylistEntry>, String> {
-    let output = Command::new("yt-dlp")
-        .args([
-            "--flat-playlist",
-            "--yes-playlist",
-            "--no-warnings",
-            "--playlist-end",
-            &MAX_PLAYLIST_TRACKS.to_string(),
-            "--print",
-            "%(url)s\t%(id)s\t%(title)s\t%(duration)s",
-            playlist_url,
-        ])
-        .output()
+    info!("Đang đọc danh sách playlist: {}", playlist_url);
+    let mut cmd = Command::new("yt-dlp");
+    cmd.args([
+        "--flat-playlist",
+        "--yes-playlist",
+        "--no-js-runtimes",
+        "--ignore-errors",
+        "--no-warnings",
+        "--playlist-end",
+        &MAX_PLAYLIST_TRACKS.to_string(),
+        "--print",
+        "%(url)s\t%(id)s\t%(title)s\t%(duration)s",
+        playlist_url,
+    ])
+    .kill_on_drop(true);
+
+    let output = tokio::time::timeout(Duration::from_secs(15), cmd.output())
         .await
+        .map_err(|_| "Đọc playlist quá thời gian (15s), anh thử lại hoặc gửi link bài lẻ nhé!".to_string())?
         .map_err(|e| format!("Không chạy được yt-dlp để đọc playlist: {e}"))?;
 
     if !output.status.success() {
