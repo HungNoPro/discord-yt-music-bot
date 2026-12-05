@@ -40,7 +40,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release upload v1.0.0 discord-yt-music-bot-linux --clobber
+          gh release upload v1.0.0 discord-yt-music-bot-linux -R "${{ github.repository }}" --clobber
 
   build-linux-arm64:
     runs-on: ubuntu-24.04-arm

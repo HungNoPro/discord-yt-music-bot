@@ -167,15 +167,23 @@ async fn handle_voice_state_update(
         return;
     };
 
-    // Nếu chính bot bị kick/ngắt khỏi kênh voice thủ công -> xóa ngay trạng thái kênh & đóng Panel
+    // Nếu chính bot bị kick/ngắt khỏi kênh voice thủ công -> xóa sạch hàng chờ, dọn Songbird & đóng Panel
     let bot_id = ctx.cache.current_user().id;
     if new.user_id == bot_id && new.channel_id.is_none() {
         data.idle_timers.cancel(guild_id).await;
+        if let Some(manager) = songbird::get(ctx).await {
+            if let Some(call_lock) = manager.get(guild_id) {
+                let mut call = call_lock.lock().await;
+                call.queue().stop();
+                call.stop();
+            }
+            let _ = manager.remove(guild_id).await;
+        }
         panel::close_session_panel(
             &ctx.http,
             guild_id,
             &data.sessions,
-            "Em vừa rời khỏi kênh voice rồi nha. Lúc nào muốn nghe nhạc cứ gọi em lại nhé!",
+            "Em bị kick khỏi phòng mất rùi :(((",
         )
         .await;
         return;
