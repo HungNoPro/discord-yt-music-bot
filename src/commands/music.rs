@@ -1131,8 +1131,11 @@ pub async fn play(
                             source_icon: source_icon.clone(),
                             accent_color,
                         };
+                        let preload = meta
+                            .duration
+                            .map(|d| d.saturating_sub(Duration::from_secs(10)));
                         let track = Track::new_with_data(input, Arc::new(meta)).volume(vol);
-                        call.enqueue(track).await;
+                        call.enqueue_with_preload(track, preload);
                     }
                 }
 
