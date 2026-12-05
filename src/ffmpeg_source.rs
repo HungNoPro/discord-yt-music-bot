@@ -149,10 +149,6 @@ impl Compose for FfmpegYtdlSource {
             "-hide_banner".into(),
             "-loglevel".into(),
             "error".into(),
-            "-threads".into(),
-            "1".into(),
-            "-filter_threads".into(),
-            "1".into(),
         ];
         if let Some(offset) = self.start_at {
             if !offset.is_zero() {
@@ -169,7 +165,7 @@ impl Compose for FfmpegYtdlSource {
             "-c:a".into(),
             "libopus".into(),
             "-compression_level".into(),
-            "2".into(),
+            "4".into(),
             "-frame_duration".into(),
             "20".into(),
             "-application".into(),

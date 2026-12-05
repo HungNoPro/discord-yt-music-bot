@@ -270,29 +270,8 @@ async fn event_handler(
     Ok(())
 }
 
-fn main() {
-    let worker_threads: usize = env::var("TOKIO_WORKER_THREADS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .filter(|&n| n >= 1)
-        .unwrap_or_else(|| {
-            if cfg!(target_os = "linux") {
-                2
-            } else {
-                4
-            }
-        });
-
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(worker_threads)
-        .enable_all()
-        .build()
-        .expect("Không thể khởi tạo Tokio runtime");
-
-    rt.block_on(async_main());
-}
-
-async fn async_main() {
+#[tokio::main]
+async fn main() {
     augment_windows_path();
     let exe_env_path = load_env_files();
 

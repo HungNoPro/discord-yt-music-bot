@@ -180,7 +180,7 @@ pub async fn spawn_watcher_if_enabled(
                     let fade_ms = actual_remaining
                         .as_millis()
                         .clamp(1200, (fade_secs as u128) * 1000);
-                    let steps = (fade_ms / 150).max(8) as u32;
+                    let steps = (fade_ms / 100).max(10) as u32;
 
                     info!(
                         "Crossfade ({}ms, next_ready={}): '{}' -> '{}'",
@@ -193,7 +193,7 @@ pub async fn spawn_watcher_if_enabled(
                     let mut paused_by_user = false;
                     let mut current_already_ended = false;
                     for step in 1..=steps {
-                        tokio::time::sleep(Duration::from_millis(150)).await;
+                        tokio::time::sleep(Duration::from_millis(100)).await;
 
                         let t = (step as f32) / (steps as f32);
                         let in_gain = (t * FRAC_PI_2).sin() * target_vol;
