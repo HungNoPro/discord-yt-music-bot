@@ -142,13 +142,43 @@ impl Compose for FfmpegYtdlSource {
     async fn create_async(
         &mut self,
     ) -> Result<AudioStream<Box<dyn MediaSource>>, AudioStreamError> {
-        let (stream_url, _) = self.resolve().await?;
+        // Dùng trực tiếp webpage_url nếu đã resolve từ aux_metadata, tránh tìm kiếm scsearch1 lại 2 lần.
+        let target = self
+            .metadata
+            .as_ref()
+            .and_then(|m| m.source_url.clone())
+            .unwrap_or_else(|| self.query.clone());
+
+        // Cho yt-dlp (native musl/Windows) tải mạng + HLS + TLS rồi pipe thẳng vào stdin của ffmpeg (`pipe:0`),
+        // giúp ffmpeg KHÔNG bao giờ chạm tới DNS/TLS (tránh triệt để lỗi static glibc getaddrinfo trên Alpine Linux!).
+        let mut ytdlp_child = StdCommand::new("yt-dlp")
+            .args([
+                "-q",
+                "--no-warnings",
+                "--no-playlist",
+                "-f",
+                "ba[abr>0][vcodec=none]/best",
+                "-o",
+                "-",
+                &target,
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| AudioStreamError::Fail(Box::new(e)))?;
+
+        let ytdlp_stdout = ytdlp_child.stdout.take().ok_or_else(|| {
+            let _ = ytdlp_child.kill();
+            AudioStreamError::Fail("Không mở được stdout pipe từ yt-dlp.".into())
+        })?;
 
         let mut args: Vec<String> = vec![
-            "-nostdin".into(),
             "-hide_banner".into(),
             "-loglevel".into(),
             "error".into(),
+            "-i".into(),
+            "pipe:0".into(),
         ];
         if let Some(offset) = self.start_at {
             if !offset.is_zero() {
@@ -157,8 +187,6 @@ impl Compose for FfmpegYtdlSource {
             }
         }
         args.extend([
-            "-i".into(),
-            stream_url,
             "-vn".into(),
             "-f".into(),
             "ogg".into(),
@@ -179,15 +207,27 @@ impl Compose for FfmpegYtdlSource {
             "pipe:1".into(),
         ]);
 
-        let child = StdCommand::new("ffmpeg")
+        let ffmpeg_child = match StdCommand::new("ffmpeg")
             .args(&args)
-            .stdin(Stdio::null())
+            .stdin(Stdio::from(ytdlp_stdout))
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|e| AudioStreamError::Fail(Box::new(e)))?;
+        {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = ytdlp_child.kill();
+                let _ = ytdlp_child.wait();
+                return Err(AudioStreamError::Fail(Box::new(e)));
+            }
+        };
 
-        let container = ChildContainer::from(child);
+        // Thu dọn tiến trình yt-dlp khi xong/đóng pipe để không để lại tiến trình zombie trên Linux
+        tokio::task::spawn_blocking(move || {
+            let _ = ytdlp_child.wait();
+        });
+
+        let container = ChildContainer::from(ffmpeg_child);
         Ok(AudioStream {
             input: Box::new(ReadOnlySource::new(container)) as Box<dyn MediaSource>,
         })
