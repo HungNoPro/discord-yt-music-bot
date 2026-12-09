@@ -2,11 +2,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use poise::serenity_prelude as serenity;
+use songbird::input::Input;
+use songbird::tracks::Track;
 use songbird::{Event, EventContext, EventHandler as VoiceEventHandler, Songbird};
 use tracing::{info, warn};
 
 use crate::autoplay;
 use crate::crossfade;
+use crate::ffmpeg_source::FfmpegYtdlSource;
 use crate::panel;
 use crate::sponsorblock;
 use crate::state::{
@@ -243,12 +246,18 @@ fn is_cookie_error(err_debug: &str) -> bool {
         || lower.contains("--cookies")
 }
 
+fn is_format_probe_error(err_debug: &str) -> bool {
+    let lower = err_debug.to_lowercase();
+    lower.contains("no suitable format reader found") || lower.contains("parse(unsupported")
+}
+
 #[serenity::async_trait]
 impl VoiceEventHandler for TrackErrorNotifier {
     async fn act(&self, ctx: &EventContext<'_>) -> Option<Event> {
         if let EventContext::Track(track_list) = ctx {
-            self.sessions.mark_track_errored(self.guild_id).await;
             let mut saw_cookie_err = false;
+            let mut retry_candidate: Option<(TrackMeta, f32)> = None;
+
             for (state, handle) in *track_list {
                 let err_str = format!("{:?}", state.playing);
                 warn!(
@@ -259,8 +268,49 @@ impl VoiceEventHandler for TrackErrorNotifier {
                 );
                 if is_cookie_error(&err_str) {
                     saw_cookie_err = true;
+                } else if is_format_probe_error(&err_str) && retry_candidate.is_none() {
+                    let meta = handle.data::<TrackMeta>();
+                    if !meta.retried_with_ffmpeg {
+                        retry_candidate = Some(((*meta).clone(), state.volume));
+                    }
                 }
             }
+
+            // Tự động phục hồi 1 lần qua ống `yt-dlp | ffmpeg` nếu luồng HTTP gốc không giải mã được định dạng
+            if let Some((mut retry_meta, vol)) = retry_candidate {
+                retry_meta.retried_with_ffmpeg = true;
+                info!(
+                    "Bài '{}' lỗi nhận diện định dạng gốc -> tự động phát lại qua ống yt-dlp | ffmpeg!",
+                    retry_meta.title
+                );
+                if let Some(call_lock) = self.manager.get(self.guild_id) {
+                    let input: Input = if retry_meta.start_offset.is_zero() {
+                        FfmpegYtdlSource::new(retry_meta.source_url.clone()).into()
+                    } else {
+                        FfmpegYtdlSource::new_at(
+                            retry_meta.source_url.clone(),
+                            retry_meta.start_offset,
+                        )
+                        .into()
+                    };
+                    let preload = retry_meta
+                        .duration
+                        .map(|d| d.saturating_sub(Duration::from_secs(10)));
+                    let track = Track::new_with_data(input, Arc::new(retry_meta)).volume(vol);
+                    let mut call = call_lock.lock().await;
+                    call.enqueue_with_preload(track, preload);
+                    call.queue().modify_queue(|q| {
+                        if q.len() >= 2 {
+                            if let Some(last) = q.pop_back() {
+                                q.insert(1, last);
+                            }
+                        }
+                    });
+                }
+                return None;
+            }
+
+            self.sessions.mark_track_errored(self.guild_id).await;
 
             if saw_cookie_err {
                 let count = self.sessions.increment_cookie_errors(self.guild_id).await;

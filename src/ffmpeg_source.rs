@@ -157,7 +157,7 @@ impl Compose for FfmpegYtdlSource {
                 "--no-warnings",
                 "--no-playlist",
                 "-f",
-                "ba[abr>0][vcodec=none]/best",
+                "ba[ext=webm][abr>0]/ba[abr>0][vcodec=none]/best",
                 "-o",
                 "-",
                 &target,

@@ -273,6 +273,7 @@ pub async fn enqueue_next_autoplay_track(
         duration: candidate.duration,
         start_offset: Duration::ZERO,
         is_live: false,
+        retried_with_ffmpeg: false,
         requester: "Autoplay".to_string(),
         source_label: Some("Autoplay  •  YouTube Music".to_string()),
         source_icon: Some(ICON_YT_MUSIC.to_string()),

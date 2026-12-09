@@ -267,6 +267,7 @@ pub async fn spawn_watcher_if_enabled(
                                     );
                                     let mut new_meta = (*meta).clone();
                                     new_meta.start_offset = seg.end;
+                                    new_meta.retried_with_ffmpeg = true;
                                     let new_input: Input =
                                         FfmpegYtdlSource::new_at(meta.source_url.clone(), seg.end)
                                             .into();
