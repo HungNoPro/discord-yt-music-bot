@@ -411,9 +411,9 @@ pub async fn handle_button(
                             data.guild_volumes.clone(),
                         )
                         .await;
-                        "↻ Em **BẬT** lặp vô hạn bài này (đang lưu vào RAM để lặp mượt & Crossfade không cần tải lại) — nghiện bài này lắm phải không?".to_string()
+                        "↻ Em **BẬT** lặp vô hạn bài này rồi nhé — nghiện bài này lắm phải không?".to_string()
                     } else {
-                        "↻ Em **TẮT** lặp bài và giải phóng RAM rồi nha, nghe xong sẽ sang bài kế tiếp.".to_string()
+                        "↻ Em **TẮT** lặp bài rồi nha, nghe xong sẽ sang bài kế tiếp.".to_string()
                     }
                 } else {
                     "Hiện chưa có bài nào đang phát để lặp đâu anh.".to_string()
@@ -1837,9 +1837,9 @@ pub async fn loop_track(ctx: Context<'_>) -> Result<(), Error> {
             ctx.data().guild_volumes.clone(),
         )
         .await;
-        "↻ Em **BẬT** lặp vô hạn bài này (lưu sẵn trong RAM để lặp mượt & Crossfade không cần tải lại) — nghiện bài này lắm phải không?"
+        "↻ Em **BẬT** lặp vô hạn bài này rồi nhé — nghiện bài này lắm phải không?"
     } else {
-        "↻ Em **TẮT** lặp bài và giải phóng RAM rồi nha, nghe xong sẽ sang bài kế tiếp."
+        "↻ Em **TẮT** lặp bài rồi nha, nghe xong sẽ sang bài kế tiếp."
     };
 
     panel::sync_panel_and_status(
