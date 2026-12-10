@@ -87,12 +87,13 @@ impl TrackMeta {
     }
 }
 
-/// Lưu thông tin bài hát vừa nghe để Autoplay gợi ý bài liên quan và tránh phát trùng.
+/// Lưu thông tin bài hát vừa nghe để Autoplay gợi ý bài liên quan, chống lặp và hỗ trợ quay lại bài trước.
 #[derive(Debug, Clone)]
 pub struct RecentTrack {
     pub video_id: Option<String>,
     pub title: String,
     pub artist: Option<String>,
+    pub meta: TrackMeta,
 }
 
 /// Lưu phiên phát nhạc đang hoạt động của từng server (kênh text, kênh voice, Panel duy nhất, Lyric, SponsorBlock, Autoplay & Crossfade).
@@ -411,6 +412,18 @@ impl GuildSessionRegistry {
         map.get(&guild_id)
             .map(|s| s.last_track_errored)
             .unwrap_or(false)
+    }
+
+    /// Lấy bài hát ngay trước bài đang phát (và đẩy bài đang phát ra khỏi đầu lịch sử để bấm nhiều lần lùi sâu hơn).
+    pub async fn pop_previous_track(&self, guild_id: serenity::GuildId) -> Option<TrackMeta> {
+        let mut map = self.sessions.lock().await;
+        let session = map.get_mut(&guild_id)?;
+        if session.recent_history.len() < 2 {
+            return None;
+        }
+        // Bỏ bài đang phát ở vị trí 0, trả về bài ngay trước đó (vị trí 1 mới trở thành vị trí 0)
+        session.recent_history.pop_front();
+        session.recent_history.front().map(|r| r.meta.clone())
     }
 
     pub async fn remove(&self, guild_id: serenity::GuildId) -> Option<GuildSession> {

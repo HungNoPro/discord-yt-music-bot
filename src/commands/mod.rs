@@ -3,6 +3,7 @@ pub mod music;
 pub fn all() -> Vec<poise::Command<crate::state::Data, crate::state::Error>> {
     vec![
         music::play(),
+        music::previous(),
         music::skip(),
         music::stop(),
         music::pause(),

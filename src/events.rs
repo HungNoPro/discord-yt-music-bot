@@ -139,6 +139,7 @@ impl VoiceEventHandler for TrackPlayNotifier {
                             video_id: sponsorblock::extract_youtube_video_id(&meta.source_url),
                             title: meta.title.clone(),
                             artist: meta.artist.clone(),
+                            meta: (*meta).clone(),
                         },
                     )
                     .await;

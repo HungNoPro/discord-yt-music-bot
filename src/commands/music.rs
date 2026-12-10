@@ -34,6 +34,7 @@ pub enum SearchSource {
     YouTube,
 }
 
+pub const BTN_PREV: &str = "music_previous";
 pub const BTN_PAUSE_RESUME: &str = "music_pause_resume";
 pub const BTN_SKIP: &str = "music_skip";
 pub const BTN_LOOP: &str = "music_loop";
@@ -64,6 +65,9 @@ pub fn control_buttons(
     let pause_label = if is_paused { "▸ Tiếp tục" } else { "❙❙ Tạm dừng" };
 
     let row1 = serenity::CreateActionRow::Buttons(vec![
+        serenity::CreateButton::new(BTN_PREV)
+            .label("« Bài trước")
+            .style(serenity::ButtonStyle::Secondary),
         serenity::CreateButton::new(BTN_PAUSE_RESUME)
             .label(pause_label)
             .style(if is_paused {
@@ -81,15 +85,15 @@ pub fn control_buttons(
             } else {
                 serenity::ButtonStyle::Secondary
             }),
-        serenity::CreateButton::new(BTN_SHUFFLE)
-            .label("⇄ Xáo trộn")
-            .style(serenity::ButtonStyle::Secondary),
         serenity::CreateButton::new(BTN_STOP)
             .label("■ Dừng")
             .style(serenity::ButtonStyle::Danger),
     ]);
 
     let row2 = serenity::CreateActionRow::Buttons(vec![
+        serenity::CreateButton::new(BTN_SHUFFLE)
+            .label("⇄ Xáo trộn")
+            .style(serenity::ButtonStyle::Secondary),
         serenity::CreateButton::new(BTN_LYRICS)
             .label(if lyrics_enabled {
                 "✦ Lyrics: Bật"
@@ -159,6 +163,75 @@ fn build_queue_embed(tracks: &[songbird::tracks::TrackHandle]) -> serenity::Crea
         .color(0x5865F2)
 }
 
+/// Helper dựng lại Input từ `TrackMeta` đã lưu để phát lại bài trước đó (hoặc giữ lại bài hiện tại).
+fn build_input_from_meta(http_client: &reqwest::Client, meta: &TrackMeta) -> Input {
+    if is_soundcloud_url(&meta.source_url) {
+        FfmpegYtdlSource::new(meta.source_url.clone()).into()
+    } else {
+        YoutubeDl::new(http_client.clone(), meta.source_url.clone()).into()
+    }
+}
+
+/// Chuyển về bài hát vừa nghe trước đó, đồng thời giữ lại bài hiện tại ngay vị trí tiếp theo trong hàng đợi.
+async fn play_previous_track(
+    guild_id: serenity::GuildId,
+    call_lock: &Arc<tokio::sync::Mutex<songbird::Call>>,
+    data: &Data,
+) -> Result<String, String> {
+    let Some(mut prev_meta) = data.sessions.pop_previous_track(guild_id).await else {
+        return Err("Đây là bài đầu tiên rồi anh ơi, chưa có bài trước đó để quay lại nha!".to_string());
+    };
+    prev_meta.start_offset = Duration::ZERO;
+    prev_meta.retried_with_ffmpeg = false;
+
+    let vol = data.guild_volumes.get(guild_id).await;
+    let prev_title = prev_meta.title.clone();
+    let prev_preload = prev_meta
+        .duration
+        .map(|d| d.saturating_sub(Duration::from_secs(10)));
+    let prev_input = build_input_from_meta(&data.http_client, &prev_meta);
+    let prev_track = Track::new_with_data(prev_input, Arc::new(prev_meta)).volume(vol);
+
+    let mut call = call_lock.lock().await;
+    let current_meta_opt = call.queue().current().map(|t| {
+        let mut m = (*t.data::<TrackMeta>()).clone();
+        m.start_offset = Duration::ZERO;
+        m.retried_with_ffmpeg = false;
+        m
+    });
+
+    if let Some(cur_meta) = current_meta_opt {
+        let cur_preload = cur_meta
+            .duration
+            .map(|d| d.saturating_sub(Duration::from_secs(10)));
+        let cur_input = build_input_from_meta(&data.http_client, &cur_meta);
+        let cur_track = Track::new_with_data(cur_input, Arc::new(cur_meta)).volume(vol);
+
+        // Chèn bài trước vào vị trí #1 và đẩy bài đang nghe sang vị trí #2 rồi skip để phát ngay bài trước!
+        call.enqueue_with_preload(prev_track, prev_preload);
+        call.queue().modify_queue(|q| {
+            if q.len() >= 2 {
+                if let Some(t) = q.pop_back() {
+                    q.insert(1, t);
+                }
+            }
+        });
+        call.enqueue_with_preload(cur_track, cur_preload);
+        call.queue().modify_queue(|q| {
+            if q.len() >= 3 {
+                if let Some(t) = q.pop_back() {
+                    q.insert(2, t);
+                }
+            }
+        });
+        let _ = call.queue().skip();
+    } else {
+        call.enqueue_with_preload(prev_track, prev_preload);
+    }
+
+    Ok(format!("« Em quay lại bài **{prev_title}** cho anh rồi nha!"))
+}
+
 /// Xử lý sự kiện khi người dùng nhấn các nút bấm điều khiển dưới Panel.
 pub async fn handle_button(
     ctx: &serenity::Context,
@@ -168,7 +241,8 @@ pub async fn handle_button(
     let custom_id = comp.data.custom_id.as_str();
     if !matches!(
         custom_id,
-        BTN_PAUSE_RESUME
+        BTN_PREV
+            | BTN_PAUSE_RESUME
             | BTN_SKIP
             | BTN_LOOP
             | BTN_SHUFFLE
@@ -228,6 +302,10 @@ pub async fn handle_button(
     let reply_text = match manager.get(guild_id) {
         None => "Em hiện chưa ở trong kênh voice nào cả, anh gọi `/play` đi nha!".to_string(),
         Some(call_lock) => match custom_id {
+            BTN_PREV => match play_previous_track(guild_id, &call_lock, data).await {
+                Ok(msg) => msg,
+                Err(msg) => msg,
+            },
             BTN_PAUSE_RESUME => {
                 let call = call_lock.lock().await;
                 if let Some(current) = call.queue().current() {
@@ -1520,6 +1598,24 @@ pub async fn crossfade(
         ctx.data().sessions.stop_crossfade_task(guild_id).await;
         reply_ephemeral(ctx, "≈ Em **TẮT** Crossfade rồi nha.").await?;
     }
+    Ok(())
+}
+
+/// Quay lại phát bài hát vừa nghe trước đó.
+#[poise::command(slash_command, guild_only)]
+pub async fn previous(ctx: Context<'_>) -> Result<(), Error> {
+    let guild_id = ctx.guild_id().unwrap();
+    let manager = songbird::get(ctx.serenity_context()).await.unwrap();
+
+    let Some(call_lock) = manager.get(guild_id) else {
+        reply_ephemeral(ctx, "Em hiện chưa ở trong kênh voice nào cả anh ơi.").await?;
+        return Ok(());
+    };
+
+    let msg = match play_previous_track(guild_id, &call_lock, ctx.data()).await {
+        Ok(m) | Err(m) => m,
+    };
+    reply_ephemeral(ctx, msg).await?;
     Ok(())
 }
 
