@@ -121,14 +121,15 @@ pub async fn build_live_panel_embed(
         .as_ref()
         .map(|i| i.playing == PlayMode::Pause)
         .unwrap_or(false);
-    let is_looping = info
-        .as_ref()
-        .map(|i| i.loops == LoopState::Infinite)
-        .unwrap_or(false);
     let live_position = info.as_ref().map(|i| meta.start_offset + i.position);
     let vol_percent = (guild_volumes.get(guild_id).await * 100.0).round() as u32;
 
     let session = sessions.get(guild_id).await;
+    let is_looping = session.as_ref().map(|s| s.loop_enabled).unwrap_or(false)
+        || info
+            .as_ref()
+            .map(|i| i.loops == LoopState::Infinite)
+            .unwrap_or(false);
     let lyrics_enabled = session.as_ref().map(|s| s.lyrics_enabled).unwrap_or(false);
     let autoplay_enabled = session.as_ref().map(|s| s.autoplay_enabled).unwrap_or(true);
     let lyric_block = session.as_ref().and_then(|s| s.current_lyric_block.clone());

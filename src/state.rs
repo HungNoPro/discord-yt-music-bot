@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use poise::serenity_prelude as serenity;
+use songbird::input::cached::Compressed;
 use songbird::input::AuxMetadata;
 use tokio::sync::Mutex;
 use tokio::task::AbortHandle;
@@ -96,8 +97,8 @@ pub struct RecentTrack {
     pub meta: TrackMeta,
 }
 
-/// Lưu phiên phát nhạc đang hoạt động của từng server (kênh text, kênh voice, Panel duy nhất, Lyric, SponsorBlock, Autoplay & Crossfade).
-#[derive(Debug, Clone)]
+/// Lưu phiên phát nhạc đang hoạt động của từng server (kênh text, kênh voice, Panel duy nhất, Lyric, SponsorBlock, Autoplay, Loop RAM Cache & Crossfade).
+#[derive(Clone)]
 pub struct GuildSession {
     pub text_channel_id: serenity::ChannelId,
     pub voice_channel_id: serenity::ChannelId,
@@ -105,6 +106,8 @@ pub struct GuildSession {
     pub lyrics_enabled: bool,
     pub sponsorblock_enabled: bool,
     pub autoplay_enabled: bool,
+    pub loop_enabled: bool,
+    pub loop_cache: Option<(String, Compressed)>,
     pub crossfade_secs: u64,
     pub fading_track_uuid: Option<String>,
     pub consecutive_cookie_errors: u32,
@@ -159,6 +162,8 @@ impl GuildSessionRegistry {
             lyrics_enabled,
             sponsorblock_enabled,
             autoplay_enabled,
+            loop_enabled,
+            loop_cache,
             crossfade_secs,
             fading_track_uuid,
             recent_history,
@@ -170,6 +175,8 @@ impl GuildSessionRegistry {
                 s.lyrics_enabled,
                 s.sponsorblock_enabled,
                 s.autoplay_enabled,
+                s.loop_enabled,
+                s.loop_cache.clone(),
                 s.crossfade_secs,
                 s.fading_track_uuid.clone(),
                 s.recent_history.clone(),
@@ -181,6 +188,8 @@ impl GuildSessionRegistry {
                 s.lyrics_enabled,
                 s.sponsorblock_enabled,
                 s.autoplay_enabled,
+                s.loop_enabled,
+                s.loop_cache.clone(),
                 s.crossfade_secs,
                 s.fading_track_uuid.clone(),
                 s.recent_history.clone(),
@@ -194,6 +203,8 @@ impl GuildSessionRegistry {
                     saved.lyrics_enabled,
                     saved.sponsorblock_enabled,
                     saved.autoplay_enabled,
+                    false,
+                    None,
                     saved.crossfade_secs,
                     None,
                     VecDeque::new(),
@@ -212,6 +223,8 @@ impl GuildSessionRegistry {
                 lyrics_enabled,
                 sponsorblock_enabled,
                 autoplay_enabled,
+                loop_enabled,
+                loop_cache,
                 crossfade_secs,
                 fading_track_uuid,
                 consecutive_cookie_errors: 0,
@@ -321,6 +334,54 @@ impl GuildSessionRegistry {
                 .settings
                 .update(guild_id, |s| s.autoplay_enabled = !s.autoplay_enabled);
             updated.autoplay_enabled
+        }
+    }
+
+    pub async fn toggle_loop(&self, guild_id: serenity::GuildId) -> bool {
+        let mut map = self.sessions.lock().await;
+        if let Some(session) = map.get_mut(&guild_id) {
+            session.loop_enabled = !session.loop_enabled;
+            if !session.loop_enabled {
+                session.loop_cache = None;
+            }
+            session.loop_enabled
+        } else {
+            false
+        }
+    }
+
+    pub async fn set_loop_cache(
+        &self,
+        guild_id: serenity::GuildId,
+        source_url: String,
+        cached: Compressed,
+    ) {
+        let mut map = self.sessions.lock().await;
+        if let Some(session) = map.get_mut(&guild_id) {
+            if session.loop_enabled {
+                session.loop_cache = Some((source_url, cached));
+            }
+        }
+    }
+
+    pub async fn get_loop_cache(
+        &self,
+        guild_id: serenity::GuildId,
+        source_url: &str,
+    ) -> Option<Compressed> {
+        let map = self.sessions.lock().await;
+        map.get(&guild_id).and_then(|s| {
+            s.loop_cache
+                .as_ref()
+                .filter(|(url, _)| url == source_url)
+                .map(|(_, c)| c.new_handle())
+        })
+    }
+
+    pub async fn clear_loop_cache(&self, guild_id: serenity::GuildId) {
+        let mut map = self.sessions.lock().await;
+        if let Some(session) = map.get_mut(&guild_id) {
+            session.loop_cache = None;
         }
     }
 

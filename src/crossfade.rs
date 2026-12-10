@@ -3,19 +3,24 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use poise::serenity_prelude as serenity;
-use songbird::tracks::{LoopState, PlayMode};
+use songbird::input::{Input, YoutubeDl};
+use songbird::tracks::{PlayMode, Track};
 use songbird::Songbird;
 use tracing::info;
 
 use crate::autoplay;
+use crate::commands::music::spawn_loop_cache_prefetch;
+use crate::ffmpeg_source::FfmpegYtdlSource;
 use crate::panel;
 use crate::sponsorblock;
 use crate::state::{GuildSessionRegistry, GuildVolumeRegistry, TrackMeta};
 
-/// Khởi chạy tác vụ giám sát Crossfade (trộn âm thanh chuyển bài mượt) cho bài hát đang phát.
-/// - Khi bài hiện tại còn `<= crossfade_secs`, bot bắt đầu phát song song bài tiếp theo ở âm lượng `0.0`
-///   và thực hiện chuyển âm đường cong cosine (equal-power) trong thời gian thực ngay trong bộ trộn của Songbird.
-/// - Nếu Autoplay đang bật và đây là bài cuối hàng đợi, bot tự động nạp sẵn bài liên quan trước 6 giây để Crossfade mượt mà!
+/// Khởi chạy tác vụ giám sát Crossfade & RAM-cached Loop cho bài hát đang phát.
+/// - Khi `loop_enabled == true`: lưu sẵn bản nén Opus của bài đang nghe vào RAM (`Compressed`),
+///   tới cuối bài nhân bản trực tiếp từ RAM (0ms, không tải lại mạng!) để lặp lại mượt mà kèm Crossfade (nếu bật)
+///   và luôn đồng bộ lại Panel + thanh tiến trình + Lyrics (không bị đứng im!).
+/// - Khi bài hiện tại còn `<= crossfade_secs`: phát song song bài tiếp theo ở âm lượng `0.0`
+///   và hòa âm đường cong cosine (equal-power) ngay trong bộ trộn của Songbird.
 pub async fn spawn_watcher_if_enabled(
     http: Arc<serenity::Http>,
     http_client: reqwest::Client,
@@ -29,7 +34,7 @@ pub async fn spawn_watcher_if_enabled(
     let Some(session) = sessions.get(guild_id).await else {
         return;
     };
-    if session.crossfade_secs == 0 {
+    if session.crossfade_secs == 0 && !session.loop_enabled {
         return;
     }
 
@@ -49,13 +54,16 @@ pub async fn spawn_watcher_if_enabled(
         let mut tracked_uuid = None;
         let mut autoplay_prefetched = false;
         let mut prewarmed_next_uuid = None;
+        let mut loop_enqueued_for_uuid = None;
+        let mut loop_prefetch_started = false;
 
         loop {
             let Some(s) = task_sessions.get(guild_id).await else {
                 break;
             };
             let fade_secs = s.crossfade_secs;
-            if fade_secs == 0 {
+            let loop_on = s.loop_enabled;
+            if fade_secs == 0 && !loop_on {
                 break;
             }
 
@@ -63,7 +71,7 @@ pub async fn spawn_watcher_if_enabled(
                 break;
             };
 
-            let queue_snapshot = {
+            let mut queue_snapshot = {
                 let call = cl.lock().await;
                 call.queue().current_queue()
             };
@@ -76,6 +84,8 @@ pub async fn spawn_watcher_if_enabled(
                 tracked_uuid = Some(current_uuid);
                 autoplay_prefetched = false;
                 prewarmed_next_uuid = None;
+                loop_enqueued_for_uuid = None;
+                loop_prefetch_started = false;
             }
 
             let meta = current_handle.data::<TrackMeta>().clone();
@@ -84,10 +94,15 @@ pub async fn spawn_watcher_if_enabled(
                 continue;
             };
 
-            // Không crossfade những bài quá ngắn
-            if total_dur.as_secs() <= fade_secs + 4 {
-                tokio::time::sleep(Duration::from_millis(800)).await;
-                continue;
+            // Nếu đang bật Loop -> nạp sẵn bản Opus của bài vào RAM (1 lần duy nhất)
+            if loop_on && !loop_prefetch_started {
+                loop_prefetch_started = true;
+                spawn_loop_cache_prefetch(
+                    http_client.clone(),
+                    guild_id,
+                    meta.source_url.clone(),
+                    task_sessions.clone(),
+                );
             }
 
             let info = match current_handle.get_info().await {
@@ -99,12 +114,69 @@ pub async fn spawn_watcher_if_enabled(
                 break;
             }
 
-            if info.playing == PlayMode::Play && info.loops != LoopState::Infinite {
+            if info.playing == PlayMode::Play {
                 let effective_pos = meta.start_offset + info.position;
                 let remaining = total_dur.saturating_sub(effective_pos);
 
-                // 1. Nếu Autoplay đang bật và hàng đợi chỉ còn bài hiện tại -> nạp sẵn bài liên quan trước 22 giây
-                if queue_snapshot.len() == 1
+                // Khi bật Loop: chèn bản lặp lấy trực tiếp từ RAM (0ms, không tải lại!) vào vị trí #1 ngay trước khi vào vùng Crossfade / cuối bài
+                let loop_trigger_secs = if fade_secs > 0 && total_dur.as_secs() > fade_secs + 4 {
+                    fade_secs + 2
+                } else {
+                    3
+                };
+                if loop_on
+                    && loop_enqueued_for_uuid != Some(current_uuid)
+                    && remaining <= Duration::from_secs(loop_trigger_secs)
+                {
+                    loop_enqueued_for_uuid = Some(current_uuid);
+                    let vol = guild_volumes.get(guild_id).await;
+                    let mut loop_meta = (*meta).clone();
+                    loop_meta.start_offset = Duration::ZERO;
+                    loop_meta.retried_with_ffmpeg = false;
+
+                    let loop_input: Input = if let Some(cached) =
+                        task_sessions.get_loop_cache(guild_id, &meta.source_url).await
+                    {
+                        info!("Loop RAM Cache hit (0ms): '{}'", meta.title);
+                        cached.into()
+                    } else if meta.source_url.to_ascii_lowercase().contains("soundcloud.com/")
+                        || meta.source_url.to_ascii_lowercase().contains("snd.sc/")
+                    {
+                        FfmpegYtdlSource::new(meta.source_url.clone()).into()
+                    } else {
+                        YoutubeDl::new(http_client.clone(), meta.source_url.clone()).into()
+                    };
+
+                    let loop_track =
+                        Track::new_with_data(loop_input, Arc::new(loop_meta)).volume(vol);
+                    {
+                        let mut call = cl.lock().await;
+                        call.enqueue_with_preload(loop_track, None);
+                        call.queue().modify_queue(|q| {
+                            if q.len() >= 2 {
+                                if let Some(last) = q.pop_back() {
+                                    q.insert(1, last);
+                                }
+                            }
+                        });
+                        queue_snapshot = call.queue().current_queue();
+                    }
+                }
+
+                // Nếu không bật Loop và Crossfade đang tắt -> không cần chạy logic Crossfade/Autoplay prefetch
+                if fade_secs == 0 || total_dur.as_secs() <= fade_secs + 4 {
+                    let wait_ms = if remaining > Duration::from_secs(8) {
+                        1500
+                    } else {
+                        400
+                    };
+                    tokio::time::sleep(Duration::from_millis(wait_ms)).await;
+                    continue;
+                }
+
+                // 1. Nếu KHÔNG bật Loop + Autoplay đang bật và hàng đợi chỉ còn bài hiện tại -> nạp sẵn bài liên quan trước 22 giây
+                if !loop_on
+                    && queue_snapshot.len() == 1
                     && s.autoplay_enabled
                     && !autoplay_prefetched
                     && remaining <= Duration::from_secs(fade_secs + 22)

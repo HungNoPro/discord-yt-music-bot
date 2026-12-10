@@ -3,8 +3,10 @@ use std::time::Duration;
 
 use poise::serenity_prelude as serenity;
 use rand::seq::SliceRandom;
+use songbird::driver::Bitrate;
+use songbird::input::cached::Compressed;
 use songbird::input::{Compose, Input, YoutubeDl};
-use songbird::tracks::{LoopState, PlayMode, Track};
+use songbird::tracks::{PlayMode, Track};
 use songbird::{Event, TrackEvent};
 use tokio::process::Command;
 use tracing::{info, warn};
@@ -163,6 +165,35 @@ fn build_queue_embed(tracks: &[songbird::tracks::TrackHandle]) -> serenity::Crea
         .color(0x5865F2)
 }
 
+/// Nạp sẵn bản nén Opus của bài hát đang lặp vào RAM (`Compressed`, ~3 MB) chạy ngầm 1 lần duy nhất
+/// để mọi lần lặp tiếp theo khởi chạy 0ms từ RAM, không tải lại mạng và hỗ trợ trọn vẹn Crossfade!
+pub fn spawn_loop_cache_prefetch(
+    http_client: reqwest::Client,
+    guild_id: serenity::GuildId,
+    source_url: String,
+    sessions: crate::state::GuildSessionRegistry,
+) {
+    tokio::spawn(async move {
+        if sessions.get_loop_cache(guild_id, &source_url).await.is_some() {
+            return;
+        }
+        let input: Input = if is_soundcloud_url(&source_url) {
+            FfmpegYtdlSource::new(source_url.clone()).into()
+        } else {
+            YoutubeDl::new(http_client, source_url.clone()).into()
+        };
+        match Compressed::new(input, Bitrate::Bits(128_000)).await {
+            Ok(cached) => {
+                sessions.set_loop_cache(guild_id, source_url, cached).await;
+                info!("Đã lưu bài lặp vào RAM Cache (Opus 128k) cho guild {}.", guild_id);
+            }
+            Err(err) => {
+                warn!("Không thể nạp RAM Cache cho bài lặp tại guild {}: {:?}", guild_id, err);
+            }
+        }
+    });
+}
+
 /// Helper dựng lại Input từ `TrackMeta` đã lưu để phát lại bài trước đó (hoặc giữ lại bài hiện tại).
 fn build_input_from_meta(http_client: &reqwest::Client, meta: &TrackMeta) -> Input {
     if is_soundcloud_url(&meta.source_url) {
@@ -181,6 +212,7 @@ async fn play_previous_track(
     let Some(mut prev_meta) = data.sessions.pop_previous_track(guild_id).await else {
         return Err("Đây là bài đầu tiên rồi anh ơi, chưa có bài trước đó để quay lại nha!".to_string());
     };
+    data.sessions.clear_loop_cache(guild_id).await;
     prev_meta.start_offset = Duration::ZERO;
     prev_meta.retried_with_ffmpeg = false;
 
@@ -354,29 +386,34 @@ pub async fn handle_button(
                 }
             }
             BTN_LOOP => {
-                let call = call_lock.lock().await;
-                if let Some(current) = call.queue().current() {
-                    let is_looping = current
-                        .get_info()
-                        .await
-                        .map(|info| info.loops == LoopState::Infinite)
-                        .unwrap_or(false);
-                    if is_looping {
-                        match current.disable_loop() {
-                            Ok(()) => {
-                                need_sync_panel = true;
-                                "↻ Em **TẮT** lặp bài rồi nha, nghe xong sẽ sang bài kế tiếp.".to_string()
-                            }
-                            Err(e) => format!("Ủa em không tắt lặp được: {e}"),
-                        }
+                let current_url = {
+                    let call = call_lock.lock().await;
+                    call.queue()
+                        .current()
+                        .map(|t| t.data::<TrackMeta>().source_url.clone())
+                };
+                if let Some(url) = current_url {
+                    let enabled = data.sessions.toggle_loop(guild_id).await;
+                    need_sync_panel = true;
+                    if enabled {
+                        spawn_loop_cache_prefetch(
+                            data.http_client.clone(),
+                            guild_id,
+                            url,
+                            data.sessions.clone(),
+                        );
+                        cf::spawn_watcher_if_enabled(
+                            Arc::clone(&ctx.http),
+                            data.http_client.clone(),
+                            guild_id,
+                            Arc::clone(&manager),
+                            data.sessions.clone(),
+                            data.guild_volumes.clone(),
+                        )
+                        .await;
+                        "↻ Em **BẬT** lặp vô hạn bài này (đang lưu vào RAM để lặp mượt & Crossfade không cần tải lại) — nghiện bài này lắm phải không?".to_string()
                     } else {
-                        match current.enable_loop() {
-                            Ok(()) => {
-                                need_sync_panel = true;
-                                "↻ Em **BẬT** lặp vô hạn bài này rồi nhé — nghiện bài này lắm phải không?".to_string()
-                            }
-                            Err(e) => format!("Ủa em không bật lặp được: {e}"),
-                        }
+                        "↻ Em **TẮT** lặp bài và giải phóng RAM rồi nha, nghe xong sẽ sang bài kế tiếp.".to_string()
                     }
                 } else {
                     "Hiện chưa có bài nào đang phát để lặp đâu anh.".to_string()
@@ -1771,30 +1808,38 @@ pub async fn loop_track(ctx: Context<'_>) -> Result<(), Error> {
         return Ok(());
     };
 
-    let msg = {
+    let current_url = {
         let call = call_lock.lock().await;
-        let Some(current) = call.queue().current() else {
-            reply_ephemeral(ctx, "Hiện không có bài hát nào đang phát.").await?;
-            return Ok(());
-        };
+        call.queue()
+            .current()
+            .map(|t| t.data::<TrackMeta>().source_url.clone())
+    };
 
-        let is_looping = current
-            .get_info()
-            .await
-            .map(|info| info.loops == LoopState::Infinite)
-            .unwrap_or(false);
+    let Some(url) = current_url else {
+        reply_ephemeral(ctx, "Hiện không có bài hát nào đang phát.").await?;
+        return Ok(());
+    };
 
-        if is_looping {
-            match current.disable_loop() {
-                Ok(()) => "↻ Em **TẮT** lặp bài rồi nha, nghe xong sẽ sang bài kế tiếp.".to_string(),
-                Err(err) => format!("Ủa em không tắt lặp được: {err}"),
-            }
-        } else {
-            match current.enable_loop() {
-                Ok(()) => "↻ Em **BẬT** lặp vô hạn bài này rồi nhé — nghiện bài này lắm phải không?".to_string(),
-                Err(err) => format!("Ủa em không bật lặp được: {err}"),
-            }
-        }
+    let enabled = ctx.data().sessions.toggle_loop(guild_id).await;
+    let msg = if enabled {
+        spawn_loop_cache_prefetch(
+            ctx.data().http_client.clone(),
+            guild_id,
+            url,
+            ctx.data().sessions.clone(),
+        );
+        cf::spawn_watcher_if_enabled(
+            Arc::clone(&ctx.serenity_context().http),
+            ctx.data().http_client.clone(),
+            guild_id,
+            Arc::clone(&manager),
+            ctx.data().sessions.clone(),
+            ctx.data().guild_volumes.clone(),
+        )
+        .await;
+        "↻ Em **BẬT** lặp vô hạn bài này (lưu sẵn trong RAM để lặp mượt & Crossfade không cần tải lại) — nghiện bài này lắm phải không?"
+    } else {
+        "↻ Em **TẮT** lặp bài và giải phóng RAM rồi nha, nghe xong sẽ sang bài kế tiếp."
     };
 
     panel::sync_panel_and_status(
