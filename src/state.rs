@@ -108,6 +108,7 @@ pub struct GuildSession {
     pub autoplay_enabled: bool,
     pub loop_enabled: bool,
     pub loop_cache: Option<(String, Compressed)>,
+    pub loop_prefetching_url: Option<String>,
     pub crossfade_secs: u64,
     pub fading_track_uuid: Option<String>,
     pub consecutive_cookie_errors: u32,
@@ -164,6 +165,7 @@ impl GuildSessionRegistry {
             autoplay_enabled,
             loop_enabled,
             loop_cache,
+            loop_prefetching_url,
             crossfade_secs,
             fading_track_uuid,
             recent_history,
@@ -177,6 +179,7 @@ impl GuildSessionRegistry {
                 s.autoplay_enabled,
                 s.loop_enabled,
                 s.loop_cache.clone(),
+                s.loop_prefetching_url.clone(),
                 s.crossfade_secs,
                 s.fading_track_uuid.clone(),
                 s.recent_history.clone(),
@@ -190,6 +193,7 @@ impl GuildSessionRegistry {
                 s.autoplay_enabled,
                 s.loop_enabled,
                 s.loop_cache.clone(),
+                s.loop_prefetching_url.clone(),
                 s.crossfade_secs,
                 s.fading_track_uuid.clone(),
                 s.recent_history.clone(),
@@ -204,6 +208,7 @@ impl GuildSessionRegistry {
                     saved.sponsorblock_enabled,
                     saved.autoplay_enabled,
                     false,
+                    None,
                     None,
                     saved.crossfade_secs,
                     None,
@@ -225,6 +230,7 @@ impl GuildSessionRegistry {
                 autoplay_enabled,
                 loop_enabled,
                 loop_cache,
+                loop_prefetching_url,
                 crossfade_secs,
                 fading_track_uuid,
                 consecutive_cookie_errors: 0,
@@ -343,10 +349,47 @@ impl GuildSessionRegistry {
             session.loop_enabled = !session.loop_enabled;
             if !session.loop_enabled {
                 session.loop_cache = None;
+                session.loop_prefetching_url = None;
             }
             session.loop_enabled
         } else {
             false
+        }
+    }
+
+    /// Đảm bảo tại mỗi thời điểm chỉ có duy nhất 1 tác vụ nạp RAM Cache cho cùng 1 URL (tránh chạy song song 2 yt-dlp + node gây OOM -9).
+    pub async fn try_begin_loop_prefetch(
+        &self,
+        guild_id: serenity::GuildId,
+        source_url: &str,
+    ) -> bool {
+        let mut map = self.sessions.lock().await;
+        let Some(session) = map.get_mut(&guild_id) else {
+            return false;
+        };
+        if !session.loop_enabled {
+            return false;
+        }
+        if session
+            .loop_cache
+            .as_ref()
+            .is_some_and(|(url, _)| url == source_url)
+        {
+            return false;
+        }
+        if session.loop_prefetching_url.as_deref() == Some(source_url) {
+            return false;
+        }
+        session.loop_prefetching_url = Some(source_url.to_string());
+        true
+    }
+
+    pub async fn finish_loop_prefetch(&self, guild_id: serenity::GuildId, source_url: &str) {
+        let mut map = self.sessions.lock().await;
+        if let Some(session) = map.get_mut(&guild_id) {
+            if session.loop_prefetching_url.as_deref() == Some(source_url) {
+                session.loop_prefetching_url = None;
+            }
         }
     }
 
@@ -358,6 +401,9 @@ impl GuildSessionRegistry {
     ) {
         let mut map = self.sessions.lock().await;
         if let Some(session) = map.get_mut(&guild_id) {
+            if session.loop_prefetching_url.as_deref() == Some(source_url.as_str()) {
+                session.loop_prefetching_url = None;
+            }
             if session.loop_enabled {
                 session.loop_cache = Some((source_url, cached));
             }
@@ -382,6 +428,7 @@ impl GuildSessionRegistry {
         let mut map = self.sessions.lock().await;
         if let Some(session) = map.get_mut(&guild_id) {
             session.loop_cache = None;
+            session.loop_prefetching_url = None;
         }
     }
 

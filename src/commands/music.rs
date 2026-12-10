@@ -174,7 +174,7 @@ pub fn spawn_loop_cache_prefetch(
     sessions: crate::state::GuildSessionRegistry,
 ) {
     tokio::spawn(async move {
-        if sessions.get_loop_cache(guild_id, &source_url).await.is_some() {
+        if !sessions.try_begin_loop_prefetch(guild_id, &source_url).await {
             return;
         }
         let input: Input = if is_soundcloud_url(&source_url) {
@@ -188,6 +188,7 @@ pub fn spawn_loop_cache_prefetch(
                 info!("Đã lưu bài lặp vào RAM Cache (Opus 128k) cho guild {}.", guild_id);
             }
             Err(err) => {
+                sessions.finish_loop_prefetch(guild_id, &source_url).await;
                 warn!("Không thể nạp RAM Cache cho bài lặp tại guild {}: {:?}", guild_id, err);
             }
         }
@@ -1055,8 +1056,8 @@ async fn extract_playlist_entries(playlist_url: &str) -> Result<Vec<PlaylistEntr
 
     let output = tokio::time::timeout(Duration::from_secs(15), cmd.output())
         .await
-        .map_err(|_| "Đọc playlist quá thời gian (15s), anh thử lại hoặc gửi link bài lẻ nhé!".to_string())?
-        .map_err(|e| format!("Không chạy được yt-dlp để đọc playlist: {e}"))?;
+        .map_err(|_| "Em đọc playlist mãi chưa thấy phản hồi, anh thử lại hoặc gửi link bài lẻ nha!".to_string())?
+        .map_err(|e| format!("Em không đọc được playlist này mất rồi: {e}"))?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -1200,7 +1201,7 @@ pub async fn play(
             format!("▸ Em thêm **{first_title}** từ Spotify vào vị trí **#{queue_pos_after}** rồi nha!")
         } else {
             format!(
-                "» Em vừa xếp **{count}** bài từ Spotify **{}** vào hàng đợi cho anh rồi đó (tối đa {MAX_PLAYLIST_TRACKS} bài/lần)!",
+                "» Em vừa xếp **{count}** bài từ Spotify **{}** vào hàng đợi cho anh rồi đó!",
                 collection.name
             )
         };
@@ -1487,7 +1488,7 @@ pub async fn lyrics(ctx: Context<'_>) -> Result<(), Error> {
     let manager = songbird::get(ctx.serenity_context()).await.unwrap();
 
     if manager.get(guild_id).is_none() {
-        reply_ephemeral(ctx, "Bot hiện không ở trong kênh voice nào.").await?;
+        reply_ephemeral(ctx, "Em hiện chưa ở trong kênh voice nào cả anh ơi.").await?;
         return Ok(());
     }
 
@@ -1663,13 +1664,13 @@ pub async fn skip(ctx: Context<'_>) -> Result<(), Error> {
     let manager = songbird::get(ctx.serenity_context()).await.unwrap();
 
     let Some(call_lock) = manager.get(guild_id) else {
-        reply_ephemeral(ctx, "Bot hiện không ở trong kênh voice nào.").await?;
+        reply_ephemeral(ctx, "Em hiện chưa ở trong kênh voice nào cả anh ơi.").await?;
         return Ok(());
     };
 
     let call = call_lock.lock().await;
     if call.queue().is_empty() {
-        reply_ephemeral(ctx, "Không có bài hát nào đang phát để bỏ qua.").await?;
+        reply_ephemeral(ctx, "Hết bài để bỏ qua mất rồi anh ơi.").await?;
         return Ok(());
     }
 
@@ -1730,7 +1731,7 @@ pub async fn pause(ctx: Context<'_>) -> Result<(), Error> {
     let manager = songbird::get(ctx.serenity_context()).await.unwrap();
 
     let Some(call_lock) = manager.get(guild_id) else {
-        reply_ephemeral(ctx, "Bot hiện không ở trong kênh voice nào.").await?;
+        reply_ephemeral(ctx, "Em hiện chưa ở trong kênh voice nào cả anh ơi.").await?;
         return Ok(());
     };
 
@@ -1753,7 +1754,7 @@ pub async fn pause(ctx: Context<'_>) -> Result<(), Error> {
             reply_ephemeral(ctx, "❙❙ Em tạm dừng nhạc lại cho anh nghỉ xíu rồi nha.").await?;
         }
         Err(err) => {
-            reply_ephemeral(ctx, format!("Không thể tạm dừng: {err}")).await?;
+            reply_ephemeral(ctx, format!("Ủa em không tạm dừng được: {err}")).await?;
         }
     }
 
@@ -1767,7 +1768,7 @@ pub async fn resume(ctx: Context<'_>) -> Result<(), Error> {
     let manager = songbird::get(ctx.serenity_context()).await.unwrap();
 
     let Some(call_lock) = manager.get(guild_id) else {
-        reply_ephemeral(ctx, "Bot hiện không ở trong kênh voice nào.").await?;
+        reply_ephemeral(ctx, "Em hiện chưa ở trong kênh voice nào cả anh ơi.").await?;
         return Ok(());
     };
 
@@ -1790,7 +1791,7 @@ pub async fn resume(ctx: Context<'_>) -> Result<(), Error> {
             reply_ephemeral(ctx, "▸ Em cho nhạc chạy tiếp rồi nè, nghe tiếp thôi anh!").await?;
         }
         Err(err) => {
-            reply_ephemeral(ctx, format!("Không thể tiếp tục: {err}")).await?;
+            reply_ephemeral(ctx, format!("Ủa em không bấm tiếp tục được: {err}")).await?;
         }
     }
 
@@ -1804,7 +1805,7 @@ pub async fn loop_track(ctx: Context<'_>) -> Result<(), Error> {
     let manager = songbird::get(ctx.serenity_context()).await.unwrap();
 
     let Some(call_lock) = manager.get(guild_id) else {
-        reply_ephemeral(ctx, "Bot hiện không ở trong kênh voice nào.").await?;
+        reply_ephemeral(ctx, "Em hiện chưa ở trong kênh voice nào cả anh ơi.").await?;
         return Ok(());
     };
 
@@ -1816,7 +1817,7 @@ pub async fn loop_track(ctx: Context<'_>) -> Result<(), Error> {
     };
 
     let Some(url) = current_url else {
-        reply_ephemeral(ctx, "Hiện không có bài hát nào đang phát.").await?;
+        reply_ephemeral(ctx, "Hiện chưa có bài nào đang phát đâu anh ơi.").await?;
         return Ok(());
     };
 
@@ -1863,7 +1864,7 @@ pub async fn shuffle(ctx: Context<'_>) -> Result<(), Error> {
     let manager = songbird::get(ctx.serenity_context()).await.unwrap();
 
     let Some(call_lock) = manager.get(guild_id) else {
-        reply_ephemeral(ctx, "Bot hiện không ở trong kênh voice nào.").await?;
+        reply_ephemeral(ctx, "Em hiện chưa ở trong kênh voice nào cả anh ơi.").await?;
         return Ok(());
     };
 
@@ -1871,7 +1872,7 @@ pub async fn shuffle(ctx: Context<'_>) -> Result<(), Error> {
         let call = call_lock.lock().await;
         let total = call.queue().len();
         if total <= 2 {
-            reply_ephemeral(ctx, "Cần ít nhất 2 bài đang chờ trong hàng đợi để xáo trộn.").await?;
+            reply_ephemeral(ctx, "Cần ít nhất 2 bài đang chờ thì em mới xáo trộn cho anh được nha!").await?;
             return Ok(());
         }
         call.queue().modify_queue(|q| {
@@ -1938,7 +1939,7 @@ pub async fn queue(ctx: Context<'_>) -> Result<(), Error> {
     let manager = songbird::get(ctx.serenity_context()).await.unwrap();
 
     let Some(call_lock) = manager.get(guild_id) else {
-        reply_ephemeral(ctx, "Bot hiện không ở trong kênh voice nào.").await?;
+        reply_ephemeral(ctx, "Em hiện chưa ở trong kênh voice nào cả anh ơi.").await?;
         return Ok(());
     };
 
@@ -1948,7 +1949,7 @@ pub async fn queue(ctx: Context<'_>) -> Result<(), Error> {
     };
 
     if tracks.is_empty() {
-        reply_ephemeral(ctx, "Hàng đợi hiện đang trống.").await?;
+        reply_ephemeral(ctx, "Hàng đợi đang trống trơn nè anh, thả vài bài vào nghe chung đi!").await?;
         return Ok(());
     }
 
@@ -1975,7 +1976,7 @@ pub async fn nowplaying(ctx: Context<'_>) -> Result<(), Error> {
     )
     .await
     else {
-        reply_ephemeral(ctx, "Hiện không có bài hát nào đang phát.").await?;
+        reply_ephemeral(ctx, "Hiện chưa có bài nào đang phát đâu anh ơi.").await?;
         return Ok(());
     };
 
