@@ -125,6 +125,7 @@ pub struct GuildSessionRegistry {
     sb_tasks: Arc<Mutex<HashMap<serenity::GuildId, AbortHandle>>>,
     crossfade_tasks: Arc<Mutex<HashMap<serenity::GuildId, AbortHandle>>>,
     panel_op_lock: Arc<Mutex<()>>,
+    heavy_task_lock: Arc<Mutex<()>>,
     settings: SettingsStore,
 }
 
@@ -136,8 +137,16 @@ impl GuildSessionRegistry {
             sb_tasks: Arc::new(Mutex::new(HashMap::new())),
             crossfade_tasks: Arc::new(Mutex::new(HashMap::new())),
             panel_op_lock: Arc::new(Mutex::new(())),
+            heavy_task_lock: Arc::new(Mutex::new(())),
             settings,
         }
+    }
+
+    /// Khóa tuần tự các tác vụ nền nặng (`yt-dlp` + `node` + Opus cache / pre-warm)
+    /// để không chạy chồng nhiều tiến trình gây tràn RAM (`returncode: -9`) trên hosting nhỏ.
+    /// Các tác vụ nhẹ (phản hồi lệnh, cập nhật Panel, Lyrics, Queue) không dùng khóa này nên vẫn chạy song song siêu nhanh!
+    pub async fn lock_heavy_task(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.heavy_task_lock.lock().await
     }
 
     /// Khóa tuần tự các thao tác gửi/edit/đóng Panel để tuyệt đối không gửi trùng 2 Panel cùng lúc.

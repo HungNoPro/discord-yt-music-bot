@@ -204,14 +204,17 @@ pub async fn spawn_watcher_if_enabled(
                 }
 
                 // 2. Pre-warm bài kế tiếp trước vùng Crossfade 18 giây (chạy yt-dlp & mở stream ngầm sẵn trong RAM khi bài vẫn đang Pause!)
-                if queue_snapshot.len() >= 2 && remaining <= Duration::from_secs(fade_secs + 18) {
+                // Khi đang bật Loop thì bài lặp lấy từ RAM Cache nên không cần pre-warm hàng đợi để đỡ tốn RAM/CPU.
+                if !loop_on && queue_snapshot.len() >= 2 && remaining <= Duration::from_secs(fade_secs + 18) {
                     let next_handle = queue_snapshot[1].clone();
                     let next_uuid = next_handle.uuid();
                     if prewarmed_next_uuid != Some(next_uuid) {
                         prewarmed_next_uuid = Some(next_uuid);
                         let next_title = next_handle.data::<TrackMeta>().title.clone();
+                        let sessions_for_warm = task_sessions.clone();
                         info!("Pre-warm bài kế tiếp trước Crossfade: '{}'", next_title);
                         tokio::spawn(async move {
+                            let _heavy_guard = sessions_for_warm.lock_heavy_task().await;
                             let _ = next_handle.make_playable_async().await;
                         });
                     }

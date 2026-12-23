@@ -252,12 +252,17 @@ fn is_format_probe_error(err_debug: &str) -> bool {
     lower.contains("no suitable format reader found") || lower.contains("parse(unsupported")
 }
 
+fn is_node_oom_error(err_debug: &str) -> bool {
+    let lower = err_debug.to_lowercase();
+    lower.contains("returncode: -9") || lower.contains("error running node process")
+}
+
 #[serenity::async_trait]
 impl VoiceEventHandler for TrackErrorNotifier {
     async fn act(&self, ctx: &EventContext<'_>) -> Option<Event> {
         if let EventContext::Track(track_list) = ctx {
             let mut saw_cookie_err = false;
-            let mut retry_candidate: Option<(TrackMeta, f32)> = None;
+            let mut retry_candidate: Option<(TrackMeta, f32, bool)> = None;
 
             for (state, handle) in *track_list {
                 let err_str = format!("{:?}", state.playing);
@@ -269,21 +274,32 @@ impl VoiceEventHandler for TrackErrorNotifier {
                 );
                 if is_cookie_error(&err_str) {
                     saw_cookie_err = true;
-                } else if is_format_probe_error(&err_str) && retry_candidate.is_none() {
+                } else if (is_format_probe_error(&err_str) || is_node_oom_error(&err_str))
+                    && retry_candidate.is_none()
+                {
                     let meta = handle.data::<TrackMeta>();
                     if !meta.retried_with_ffmpeg {
-                        retry_candidate = Some(((*meta).clone(), state.volume));
+                        let oom_retry = is_node_oom_error(&err_str);
+                        retry_candidate = Some(((*meta).clone(), state.volume, oom_retry));
                     }
                 }
             }
 
-            // Tự động phục hồi 1 lần qua ống `yt-dlp | ffmpeg` nếu luồng HTTP gốc không giải mã được định dạng
-            if let Some((mut retry_meta, vol)) = retry_candidate {
+            // Tự động phục hồi 1 lần qua ống `yt-dlp | ffmpeg` nếu luồng HTTP gốc không giải mã được hoặc node bị OOM (-9)
+            if let Some((mut retry_meta, vol, oom_retry)) = retry_candidate {
                 retry_meta.retried_with_ffmpeg = true;
-                info!(
-                    "Bài '{}' lỗi nhận diện định dạng gốc -> tự động phát lại qua ống yt-dlp | ffmpeg!",
-                    retry_meta.title
-                );
+                if oom_retry {
+                    info!(
+                        "Bài '{}' bị OOM khi chạy node (-9) -> đợi 1.5s cho RAM hạ rồi thử phát lại 1 lần!",
+                        retry_meta.title
+                    );
+                    tokio::time::sleep(Duration::from_millis(1500)).await;
+                } else {
+                    info!(
+                        "Bài '{}' lỗi nhận diện định dạng gốc -> tự động phát lại qua ống yt-dlp | ffmpeg!",
+                        retry_meta.title
+                    );
+                }
                 if let Some(call_lock) = self.manager.get(self.guild_id) {
                     let input: Input = if retry_meta.start_offset.is_zero() {
                         FfmpegYtdlSource::new(retry_meta.source_url.clone()).into()

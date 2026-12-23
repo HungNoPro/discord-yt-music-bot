@@ -177,6 +177,7 @@ pub fn spawn_loop_cache_prefetch(
         if !sessions.try_begin_loop_prefetch(guild_id, &source_url).await {
             return;
         }
+        let _heavy_guard = sessions.lock_heavy_task().await;
         let input: Input = if is_soundcloud_url(&source_url) {
             FfmpegYtdlSource::new(source_url.clone()).into()
         } else {
