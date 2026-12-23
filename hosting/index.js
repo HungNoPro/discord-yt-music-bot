@@ -244,23 +244,40 @@ async function main() {
   await ensureBinaries();
   writeYtdlpConfig();
 
-  console.log("[ENDHOST] Dang khoi chay Discord Music Bot...");
-  const child = spawn(BOT_BIN, [], {
-    cwd: __dirname,
-    stdio: "inherit",
-    env: RUN_ENV,
-  });
+  let shuttingDown = false;
+  let activeChild = null;
 
   const forwardSignal = (sig) => {
-    if (!child.killed) child.kill(sig);
+    shuttingDown = true;
+    if (activeChild && !activeChild.killed) activeChild.kill(sig);
   };
   process.on("SIGINT", () => forwardSignal("SIGINT"));
   process.on("SIGTERM", () => forwardSignal("SIGTERM"));
 
-  child.on("exit", (code, signal) => {
-    console.log(`[ENDHOST] Bot da dung (code=${code}, signal=${signal}).`);
-    process.exit(code ?? 0);
-  });
+  const startBot = () => {
+    console.log("[ENDHOST] Dang khoi chay Discord Music Bot...");
+    const child = spawn(BOT_BIN, [], {
+      cwd: __dirname,
+      stdio: "inherit",
+      env: RUN_ENV,
+    });
+    activeChild = child;
+
+    child.on("exit", (code, signal) => {
+      console.log(`[ENDHOST] Bot da dung (code=${code}, signal=${signal}).`);
+      if (!shuttingDown && code === 42) {
+        console.log("[ENDHOST] Nhan lenh /restart tu chu bot — dang khoi dong lai sau 1 giay...");
+        setTimeout(() => {
+          writeYtdlpConfig();
+          startBot();
+        }, 1000);
+        return;
+      }
+      process.exit(code ?? 0);
+    });
+  };
+
+  startBot();
 }
 
 main().catch((err) => {

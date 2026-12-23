@@ -1988,3 +1988,43 @@ pub async fn nowplaying(ctx: Context<'_>) -> Result<(), Error> {
     .await?;
     Ok(())
 }
+
+/// Khởi động lại bot (chỉ dành cho chủ bot).
+#[poise::command(slash_command)]
+pub async fn restart(ctx: Context<'_>) -> Result<(), Error> {
+    if ctx.data().owner_id != Some(ctx.author().id) {
+        reply_ephemeral(ctx, "Lệnh này chỉ có chủ bot mới dùng được thôi nha!").await?;
+        return Ok(());
+    }
+
+    reply_ephemeral(ctx, "↻ Em khởi động lại ngay đây, chờ em vài giây nha!").await?;
+
+    if let Some(guild_id) = ctx.guild_id() {
+        if let Some(manager) = songbird::get(ctx.serenity_context()).await {
+            if let Some(call_lock) = manager.get(guild_id) {
+                let mut call = call_lock.lock().await;
+                call.queue().stop();
+                call.stop();
+            }
+            let _ = manager.leave(guild_id).await;
+        }
+        panel::close_session_panel(
+            &ctx.serenity_context().http,
+            guild_id,
+            &ctx.data().sessions,
+            "Em đang khởi động lại một xíu cho mượt, chờ em vài giây nhé!",
+        )
+        .await;
+    }
+
+    info!(
+        "🔄 Chủ bot ({}) đã gọi /restart. Đang thoát với mã 42 để khởi động lại...",
+        ctx.author().id.get()
+    );
+    tokio::spawn(async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        std::process::exit(42);
+    });
+
+    Ok(())
+}

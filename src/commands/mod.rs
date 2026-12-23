@@ -17,5 +17,6 @@ pub fn all() -> Vec<poise::Command<crate::state::Data, crate::state::Error>> {
         music::sponsorblock(),
         music::autoplay(),
         music::crossfade(),
+        music::restart(),
     ]
 }
