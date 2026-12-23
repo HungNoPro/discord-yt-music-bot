@@ -1,10 +1,109 @@
+use std::collections::VecDeque;
+use std::io::{self, Read};
 use std::process::{Command as StdCommand, Stdio};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use poise::serenity_prelude as serenity;
 use songbird::input::core::io::{MediaSource, ReadOnlySource};
 use songbird::input::{AudioStream, AudioStreamError, AuxMetadata, ChildContainer, Compose, Input};
 use tokio::process::Command as TokioCommand;
+
+struct ReadAheadState {
+    buf: VecDeque<u8>,
+    eof: bool,
+    closed: bool,
+    err: Option<String>,
+}
+
+/// Bộ đệm đọc trước siêu nhẹ (512KB RAM) giúp hấp thụ các pha khựng mạng ngắn
+/// từ luồng HTTP/pipe mà gần như không tốn thêm RAM trên container 300MB.
+struct ReadAheadSource {
+    state: Arc<(Mutex<ReadAheadState>, Condvar)>,
+}
+
+impl ReadAheadSource {
+    fn new<R: Read + Send + 'static>(mut reader: R, capacity: usize) -> Self {
+        let state = Arc::new((
+            Mutex::new(ReadAheadState {
+                buf: VecDeque::with_capacity(capacity.min(128 * 1024)),
+                eof: false,
+                closed: false,
+                err: None,
+            }),
+            Condvar::new(),
+        ));
+        let bg = Arc::clone(&state);
+
+        std::thread::spawn(move || {
+            let mut chunk = vec![0u8; 16 * 1024];
+            loop {
+                match reader.read(&mut chunk) {
+                    Ok(0) => {
+                        let (lock, cvar) = &*bg;
+                        let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        st.eof = true;
+                        cvar.notify_all();
+                        break;
+                    }
+                    Ok(n) => {
+                        let (lock, cvar) = &*bg;
+                        let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        while st.buf.len() >= capacity && !st.closed {
+                            st = cvar.wait(st).unwrap_or_else(|e| e.into_inner());
+                        }
+                        if st.closed {
+                            break;
+                        }
+                        st.buf.extend(&chunk[..n]);
+                        cvar.notify_all();
+                    }
+                    Err(e) => {
+                        let (lock, cvar) = &*bg;
+                        let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        st.err = Some(e.to_string());
+                        st.eof = true;
+                        cvar.notify_all();
+                        break;
+                    }
+                }
+            }
+        });
+
+        Self { state }
+    }
+}
+
+impl Read for ReadAheadSource {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        let (lock, cvar) = &*self.state;
+        let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+        while st.buf.is_empty() && !st.eof {
+            st = cvar.wait(st).unwrap_or_else(|e| e.into_inner());
+        }
+        if st.buf.is_empty() {
+            if let Some(err) = st.err.take() {
+                return Err(io::Error::new(io::ErrorKind::Other, err));
+            }
+            return Ok(0);
+        }
+        let n = out.len().min(st.buf.len());
+        for slot in out.iter_mut().take(n) {
+            *slot = st.buf.pop_front().unwrap();
+        }
+        cvar.notify_all();
+        Ok(n)
+    }
+}
+
+impl Drop for ReadAheadSource {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.state;
+        let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+        st.closed = true;
+        cvar.notify_all();
+    }
+}
 
 /// Nguồn âm thanh lazy dùng `yt-dlp` lấy URL stream rồi giải mã qua `ffmpeg` thành Ogg/Opus 48kHz.
 /// Dùng cho SoundCloud (vốn phát HLS multi-frame ADTS AAC mà Symphonia 0.5 không giải mã trực tiếp được).
@@ -228,8 +327,9 @@ impl Compose for FfmpegYtdlSource {
         });
 
         let container = ChildContainer::from(ffmpeg_child);
+        let buffered = ReadAheadSource::new(container, 512 * 1024);
         Ok(AudioStream {
-            input: Box::new(ReadOnlySource::new(container)) as Box<dyn MediaSource>,
+            input: Box::new(ReadOnlySource::new(buffered)) as Box<dyn MediaSource>,
         })
     }
 
