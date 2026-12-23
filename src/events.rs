@@ -286,7 +286,10 @@ impl VoiceEventHandler for TrackErrorNotifier {
             }
 
             // Tự động phục hồi 1 lần qua ống `yt-dlp | ffmpeg` nếu luồng HTTP gốc không giải mã được hoặc node bị OOM (-9)
+            // Đánh dấu last_track_errored ngay trước khi retry để Autoplay không chèn thêm bài mới chồng lên lúc đang thử lại (tránh OOM dây chuyền).
+            // Khi bài retry phát thành công, TrackPlayNotifier sẽ tự động xóa cờ này!
             if let Some((mut retry_meta, vol, oom_retry)) = retry_candidate {
+                self.sessions.mark_track_errored(self.guild_id).await;
                 retry_meta.retried_with_ffmpeg = true;
                 if oom_retry {
                     info!(
